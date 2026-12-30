@@ -60,16 +60,17 @@ Two stores:
   `${VITE_AGENT_API_URL}/oauth/<provider>/start?user_id=…&return_to=…` and expects
   a redirect back with `?connected=<provider>&account=<email>`.
 
-## Moving the site to its own address
+## Moving the site to another address
 
-`vercel.json` sends `calhacks-alpha.vercel.app` to `letswaggle.vercel.app`. **Deploy that redirect last**: before the new address
-works it takes the site down.
+`vercel.json` sends `calhacks-alpha.vercel.app` to `letswaggle.vercel.app`. For
+any later move, **deploy the redirect last**: before the new address works it
+takes the site down.
 
-Browsers keep logins, goal history, notifications and the Home Screen app per
-address, so none of them move by themselves. People sign in again, add the new
-site to their Home Screen and turn notifications on there. Goals that are only on
-the device would be out of reach behind the redirect, so first ship goal history
-in the database and have everyone open the old site once.
+Browsers keep logins, notifications and the Home Screen app per address, so
+people sign in again, add the new site to their Home Screen and turn
+notifications on there. Goals follow the account, but goals a device hasn't sent
+yet (`src/lib/goalSync.ts`) are out of reach once the old address redirects. So
+have everyone with goals open the old site once, signed in, before the redirect.
 
 1. Vercel → the project → Settings → Domains: add the new address, and set the
    DNS records it shows. Keep `calhacks-alpha.vercel.app` on the project.
