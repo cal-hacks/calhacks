@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .coordinator import propose
+from .costs import spending_on
 from .events import EVENTS, chat_name
 from .group import FriendUpdate, demo_group_id, friend_update, group_friends
 from .llm import Llm
@@ -174,7 +175,8 @@ class Watcher:
                 what = f"{friend.first} reached their goal {(now - g['won_at']).days or 1} day(s) ago, and the group hasn't heard yet: {g['description']}."
             await EVENTS.emit("trigger", f"{friend.first} reached their goal: {g['description']}", actor=friend.id, pause=True)
             await EVENTS.emit("think", f"{friend.first}’s agent is writing a post", actor=friend.id, detail=what)
-            story = await self.llm.write_json(STORY_SYSTEM, what, STORY_SCHEMA)
+            with spending_on("post"):
+                story = await self.llm.write_json(STORY_SYSTEM, what, STORY_SCHEMA)
             # Always posted: the friend chose to share this goal.
             text = ((story or {}).get("text") or f"{friend.first} hit their goal: {g['description']} 🎯")[:500]
             try:
@@ -263,7 +265,8 @@ class Watcher:
             actor=friend.id,
             detail=what,
         )
-        story = await self.llm.write_json(system, what, STORY_SCHEMA)
+        with spending_on("post"):
+            story = await self.llm.write_json(system, what, STORY_SCHEMA)
         if story is not None and not story["share"]:
             log.info("Agent for %s chose not to share: %s", friend.name, what)
             await EVENTS.emit("think", f"{friend.first}’s agent kept it private", actor=friend.id, detail="Too personal to post")

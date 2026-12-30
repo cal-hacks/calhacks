@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 
 from .config import load_settings
 from .coordinator import propose
+from .costs import COSTS
 from .group import demo_group_id, friend_update, group_friends
 from .llm import Llm
 from .db import Db
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 async def reset(plan: bool = False) -> None:
     settings = load_settings()
     db = Db(settings.supabase_url, settings.supabase_secret_key)
+    COSTS.use(db)
     await db.call("reset_demo")
     await db.call("seed_demo")
     print(f"Reseeded {settings.supabase_url}.")

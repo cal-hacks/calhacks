@@ -2,10 +2,11 @@ import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useDB } from "../lib/db";
 import { currentUser } from "../lib/api";
-import { connectAs, syncGoals, useLive } from "../lib/live";
+import { connectAs, useLive } from "../lib/live";
 import { APP_NAME } from "../lib/meta";
 import { startPush } from "../lib/push";
 import { Avatar } from "./Avatar";
+import { InvitePrompt } from "./Invites";
 import { PushPrompt, useNotificationTaps } from "./Notifications";
 import { BeeLogo } from "./ui";
 import { ChartIcon, ChatIcon, PeopleIcon, PersonIcon, ShareIcon, TargetIcon } from "./icons";
@@ -26,15 +27,14 @@ export function Layout() {
   const live = useLive();
   useNotificationTaps();
 
-  // Connect as this account, then push goals friends should see.
+  // Connect as this account.
   useEffect(() => {
     if (me) connectAs(me);
   }, [me?.id]);
   useEffect(() => {
     if (!me || live.status !== "ready") return;
-    syncGoals(me.id, db.goals, db.logs);
     void startPush(me.id);
-    // Once per connection; later changes are pushed by api.ts.
+    // Once per connection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.status, me?.id]);
 
@@ -62,6 +62,7 @@ export function Layout() {
         )}
       </nav>
       <main className="content">
+        <InvitePrompt />
         <PushPrompt />
         <Outlet />
       </main>

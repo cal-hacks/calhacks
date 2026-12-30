@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { signInWithEmail } from "../lib/api";
+import { waitingInvite } from "../lib/invite";
 import { APP_NAME } from "../lib/meta";
 import { EMAIL_LOGIN } from "../lib/supabase";
 import { GoogleButton } from "../components/GoogleButton";
@@ -33,6 +34,7 @@ export function AuthPage() {
 
       <section className="auth-card card">
         <h2 className="card-title">Sign up or log in</h2>
+        {waitingInvite() && <p className="banner">A friend invited you. Sign in to see who and join them.</p>}
         <GoogleButton />
         <p className="muted small center">We use your Google name and email to make your account. Calendar access is separate, and up to you.</p>
         {EMAIL_LOGIN && <EmailForm />}

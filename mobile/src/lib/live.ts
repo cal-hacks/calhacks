@@ -22,9 +22,9 @@ import {
   type ReminderSettings,
   type SharingRule,
 } from "./rows";
-import type { Connection, Goal, GoalLog, Permissions, User } from "./types";
+import type { Connection, Permissions, User } from "./types";
 import { getDB, mutate } from "./db";
-import { currentProgress } from "./goals";
+import { exchangeGoals } from "./goalSync";
 import { celebrate } from "./celebrate";
 import { fromOldSharing, type SharingPrefs } from "./sharing";
 import { randomSalt, sha256 } from "./hash";
@@ -32,9 +32,8 @@ import { onForeground, storage, supabase } from "./supabase";
 
 // The shared, live side of Waggle: who's signed up, friendships, chats (1:1
 // and groups), agent posts, plans and whatever each friend chose to share. It
-// lives in Supabase (supabase/migrations). Goal history is still only on this
-// device, in db.ts; the sync* functions push the parts other people (and
-// their agents) should see. Other people and
+// lives in Supabase (supabase/migrations). Goals and their
+// history are synced by goalSync.ts. Other people and
 // friendships are mirrored into db.ts as users with a remoteId and
 // connections, so the Friends pages read them like everything else.
 //
@@ -212,6 +211,10 @@ const PARTS = {
     ]);
     return { goals, myConsent, mySettings: settings[0], sharing, hiddenGoals };
   },
+  async goals() {
+    if (connectedUserId) await exchangeGoals(connectedUserId);
+    return {};
+  },
   async reminders() {
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
@@ -224,9 +227,17 @@ const PARTS = {
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
 type Part = keyof typeof PARTS;
-// Needed before the app can open. Reminders load after, so a problem with them
-// never keeps anyone out.
+// Needed before the app can open. Goals and reminders load after, so a problem
+// with them never keeps anyone out.
 const ALL: Part[] = ["social", "reactions", "plans", "me"];
+let goalRetry: ReturnType<typeof setTimeout> | undefined;
+function loadGoals() {
+  reload("goals").catch((e) => {
+    warn("goals")(e);
+    clearTimeout(goalRetry);
+    goalRetry = setTimeout(syncGoals, 60_000);
+  });
+}
 const loadReminders = () => void reload("reminders").catch(warn("reminders"));
 
 // One read of a part at a time; a change during a read means one more after it.
@@ -296,6 +307,7 @@ async function join(user: User) {
     feedSeen = maxId(state.allFeed);
     set({ status: "ready", error: undefined });
     moveOldSharing(user.id).catch(warn("sharing"));
+    loadGoals();
     loadReminders();
     await listen(id, current);
   } catch (e) {
@@ -347,6 +359,7 @@ async function listen(friendId: number, current: () => boolean) {
 function refresh() {
   if (state.status !== "ready") return;
   for (const part of ALL) reload(part).catch(warn(part));
+  loadGoals();
   loadReminders();
   agentListeners.forEach((l) => l());
 }
@@ -513,6 +526,31 @@ export async function createGroup(name: string, friendIds: number[]) {
 
 export const addGroupMember = (groupId: number, friendId: number) =>
   act("add_group_member", { group_id: groupId, friend_id: friendId }, "social");
+
+/** What an invite link offers, as the database words it (see_invite). */
+export interface Invite {
+  name: string;
+  avatar: string;
+  /** Null if the link only makes you friends. */
+  group_name: string | null;
+  people: number | null;
+  /** I shared this link myself. */
+  mine: boolean;
+  /** I already have everything it offers. */
+  joined: boolean;
+}
+
+/** The token of my invite link: to a group, or just to be friends. */
+export const createInvite = (groupId?: number) => act<string>("create_invite", { group_id: groupId ?? null });
+
+/** Turns off every invite link I've shared. */
+export const stopInvites = () => act("stop_invites", {});
+
+/** Who an invite is from and to what; null if it no longer works. */
+export const seeInvite = (token: string) => act<Invite | null>("see_invite", { token });
+
+/** Says yes to an invite. Returns the chat to open. */
+export const acceptInvite = (token: string) => act<number>("accept_invite", { token }, "social");
 
 export async function leaveGroup(groupId: number) {
   await act("leave_group", { group_id: groupId }, "social");
@@ -696,47 +734,9 @@ function warn(what: string) {
   return (e: unknown) => console.warn(`Waggle live sync (${what}):`, message(e));
 }
 
-let goalSync: Promise<void> = Promise.resolve();
-
-/**
- * Shared goals, with this period's progress, so agents can celebrate them.
- * `renamed` keeps a goal, and who it's hidden from, under its new name.
- * `dropped` names goals to take off the server (deleted or no longer shared
- * here). Goals that simply aren't on this device are left alone: they
- * may live on another one.
- */
-export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[], dropped: string[] = [], renamed?: { from: string; to: string }) {
-  if (state.status !== "ready") return;
-  // "Stay under" goals (screen time under 3h) aren't won by reaching the
-  // number, so only "reach" goals are shared; the database marks them done.
-  const shared = goals.filter((g) => g.userId === userId && g.shareWithFriends && !g.archived && g.direction !== "atMost");
-  goalSync = goalSync
-    .then(async () => {
-      const mine = await rows<LiveGoal>(supabase.from("goal").select("id, description, progress"));
-      let changed = false;
-      const old = renamed && mine.find((g) => g.description === renamed.from);
-      if (old && !mine.some((g) => g.description === renamed.to) && shared.some((g) => g.title.trim() === renamed.to)) {
-        await rpc("rename_goal", { goal_id: old.id, description: renamed.to });
-        old.description = renamed.to;
-        changed = true;
-      }
-      for (const goal of shared) {
-        const { total } = currentProgress(goal, logs);
-        const remote = mine.find((g) => g.description === goal.title.trim());
-        if (remote && remote.progress === total) continue;
-        const id = remote?.id ?? (await rpc<number>("set_goal", { description: goal.title, target: goal.target }));
-        if (remote || total > 0) await rpc("update_goal_progress", { goal_id: id, progress: total });
-        changed = true;
-      }
-      for (const remote of mine) {
-        if (dropped.includes(remote.description) && !shared.some((g) => g.title.trim() === remote.description)) {
-          await rpc("delete_goal", { goal_id: remote.id });
-          changed = true;
-        }
-      }
-      if (changed) await reload("me");
-    })
-    .catch(warn("goals"));
+/** Saves goals and history to the account and reads what other devices added. */
+export function syncGoals() {
+  if (state.status === "ready") loadGoals();
 }
 
 /**

@@ -12,6 +12,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { GroupPage } from "./pages/GroupPage";
 import { SharePage } from "./pages/SharePage";
 import { Confetti } from "./components/Confetti";
+import { JoinPage } from "./components/Invites";
 import { AgentNetworkPage } from "./pages/AgentNetworkPage";
 
 /**
@@ -44,6 +45,7 @@ export function App() {
           <Route path="friends" element={<ConnectionsPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
+        <Route path="/join/:token" element={<JoinPage />} />
         <Route path="/agents" element={<Guard need="member"><AgentNetworkPage /></Guard>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

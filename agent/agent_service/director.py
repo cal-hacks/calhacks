@@ -24,6 +24,7 @@ import random
 import re
 from dataclasses import dataclass, field
 
+from .costs import spending_on
 from .events import EVENTS
 from .group import demo_group_id
 from .llm import VISION_MODEL, Llm
@@ -215,7 +216,8 @@ class Director:
         recent = [r for r in rows if r["id"] <= about["id"]][-10:]
         convo = "\n".join(f"{who(r)}: {r['text']}" for r in recent)
         convo += f"\n\nReply to this last line, from {who(about)}: {about['text']}"
-        reply = await self.llm.write(VOICE_SYSTEM.format(voice=persona.voice), convo, model=VISION_MODEL)
+        with spending_on("demo_cast"):
+            reply = await self.llm.write(VOICE_SYSTEM.format(voice=persona.voice), convo, model=VISION_MODEL)
         reply = (reply or "").strip().strip('"').splitlines()[0] if reply else ""
         return reply[:200] or self.rng.choice(persona.canned)
 

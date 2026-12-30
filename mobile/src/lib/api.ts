@@ -3,6 +3,7 @@ import { defaultPermissions, sampleGoalsFor } from "./seed";
 import { today } from "./dates";
 import { currentProgress } from "./goals";
 import { celebrate } from "./celebrate";
+import { touch } from "./goalSync";
 import * as live from "./live";
 import { supabase } from "./supabase";
 import type {
@@ -16,7 +17,8 @@ import type {
 } from "./types";
 
 // Everything the UI can do. Actions that other people should see go to the
-// server (live.ts); goal history stays on this device.
+// server (live.ts); goals are kept here and saved to the
+// account (goalSync.ts).
 
 export class ApiError extends Error {}
 
@@ -139,12 +141,6 @@ function requireUser(): User {
   return user;
 }
 
-/** Push shared goals and this period's progress; `dropped` names ones to take off the server. */
-function pushGoals(dropped: string[] = [], renamed?: { from: string; to: string }) {
-  const db = getDB();
-  if (db.session.userId) live.syncGoals(db.session.userId, db.goals, db.logs, dropped, renamed);
-}
-
 /** Apply a change to one goal's logs; confetti if it just reached its target this period. */
 function logAndCelebrate(goalId: Id, change: (db: DB) => DB) {
   const goal = getDB().goals.find((g) => g.id === goalId);
@@ -182,6 +178,7 @@ export async function deleteAccount() {
     sharing: db.sharing?.filter((s) => s.ownerId !== id),
     goals: db.goals.filter((g) => g.userId !== id),
     logs: db.logs.filter((l) => l.userId !== id),
+    unsaved: Object.fromEntries(Object.entries(db.unsaved ?? {}).filter(([userId]) => userId !== id)),
     chats: db.chats?.filter((c) => c.userId !== id),
     session: { userId: null },
   }));
@@ -290,29 +287,21 @@ export function createGoal(input: Omit<Goal, "id" | "userId" | "archived" | "cre
   if (!input.title.trim()) throw new ApiError("Give your goal a name.");
   if (!(input.target > 0)) throw new ApiError("Target must be more than zero.");
   const goal: Goal = { ...input, id: newId("g"), userId: me, archived: false, createdAt: Date.now() };
-  mutate((db) => ({ ...db, goals: [...db.goals, goal] }));
-  pushGoals();
+  mutate((db) => touch({ ...db, goals: [...db.goals, goal] }, me, [goal.id]));
+  live.syncGoals();
   return goal;
 }
 
-const goalTitle = (id: Id) => getDB().goals.find((g) => g.id === id)?.title.trim() ?? "";
-
 export function updateGoal(id: Id, patch: Partial<Goal>) {
-  const before = goalTitle(id);
-  mutate((db) => ({ ...db, goals: db.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) }));
-  const after = goalTitle(id);
-  // Dropped if it stopped being shared; kept under its new name if renamed.
-  pushGoals([before], before === after ? undefined : { from: before, to: after });
+  const me = requireUser().id;
+  mutate((db) => touch({ ...db, goals: db.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) }, me, [id]));
+  live.syncGoals();
 }
 
 export function deleteGoal(id: Id) {
-  const title = goalTitle(id);
-  mutate((db) => ({
-    ...db,
-    goals: db.goals.filter((g) => g.id !== id),
-    logs: db.logs.filter((l) => l.goalId !== id),
-  }));
-  pushGoals([title]);
+  const me = requireUser().id;
+  mutate((db) => touch({ ...db, goals: db.goals.filter((g) => g.id !== id), logs: db.logs.filter((l) => l.goalId !== id) }, me, [id]));
+  live.syncGoals();
 }
 
 export function logProgress(goalId: Id, amount: number, date = today(), note?: string): GoalLog {
@@ -321,8 +310,8 @@ export function logProgress(goalId: Id, amount: number, date = today(), note?: s
   if (!goal) throw new ApiError("Goal not found.");
   if (!(amount > 0)) throw new ApiError("Enter an amount above zero.");
   const entry: GoalLog = { id: newId("l"), goalId, userId: me, amount, date, source: "manual", note, createdAt: Date.now() };
-  logAndCelebrate(goalId, (db) => ({ ...db, logs: [...db.logs, entry] }));
-  pushGoals();
+  logAndCelebrate(goalId, (db) => touch({ ...db, logs: [...db.logs, entry] }, me, [], [entry.id]));
+  live.syncGoals();
   return entry;
 }
 
@@ -333,21 +322,29 @@ export function logProgress(goalId: Id, amount: number, date = today(), note?: s
 export function setTrackedAmount(goalId: Id, date: string, amount: number, source: GoalLog["source"]) {
   const me = requireUser().id;
   logAndCelebrate(goalId, (db) => {
-    const others = db.logs.filter((l) => !(l.goalId === goalId && l.date === date && l.source === source));
+    const replaced = db.logs.filter((l) => l.goalId === goalId && l.date === date && l.source === source).map((l) => l.id);
     const entry: GoalLog = { id: newId("l"), goalId, userId: me, amount, date, source, createdAt: Date.now() };
-    return { ...db, logs: [...others, entry] };
+    return touch({ ...db, logs: [...db.logs.filter((l) => !replaced.includes(l.id)), entry] }, me, [], [...replaced, entry.id]);
   });
+  live.syncGoals();
 }
 
 export function loadSampleData() {
   const me = requireUser().id;
   const { goals, logs } = sampleGoalsFor(me, me.length * 7919);
-  mutate((db) => ({
-    ...db,
-    goals: [...db.goals.filter((g) => !goals.some((s) => s.id === g.id)), ...goals],
-    logs: [...db.logs.filter((l) => !logs.some((s) => s.id === l.id)), ...logs],
-  }));
-  pushGoals();
+  mutate((db) =>
+    touch(
+      {
+        ...db,
+        goals: [...db.goals.filter((g) => !goals.some((s) => s.id === g.id)), ...goals],
+        logs: [...db.logs.filter((l) => !logs.some((s) => s.id === l.id)), ...logs],
+      },
+      me,
+      goals.map((g) => g.id),
+      logs.map((l) => l.id),
+    ),
+  );
+  live.syncGoals();
 }
 
 // ---------- selectors ----------

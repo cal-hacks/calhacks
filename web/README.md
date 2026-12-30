@@ -39,10 +39,12 @@ Two stores:
   friendships, chats, agent posts, plans and votes, plus what each person shares
   (shared goals with this period's progress, consent, roast opt-in, and the
   choices for each friend in `src/lib/sharing.ts`).
-- **Local** (`src/lib/db.ts`, localStorage): goal history, which doesn't follow
-  you to another device yet. It only changes through `src/lib/api.ts`, which also pushes what friends should see.
+- **Local** (`src/lib/db.ts`, localStorage): this device's copy of your goals and
+  their history, so they work offline. They only change through `src/lib/api.ts`,
+  and `src/lib/goalSync.ts` saves them to your account and brings in changes from
+  your other devices.
 
-`live.ts`, `rows.ts` and `sharing.ts` are the same files in `mobile/`; change both.
+`live.ts`, `goalSync.ts`, `rows.ts` and `sharing.ts` are the same files in `mobile/`; change both.
 
 ## Env
 

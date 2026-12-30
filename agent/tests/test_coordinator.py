@@ -79,6 +79,8 @@ async def test_propose_posts_plan_with_options():
         "label": "🎬 Watch party · Sat Oct 24, 7:00 PM EDT / 4:00 PM PDT",
         "detail": "Pick a movie, sync it up with Teleparty or a shared screen, and react together. · Everyone's free for 3h+",
         "startsAt": "2026-10-24T23:00:00+00:00",
+        "link": "",
+        "mapLink": "",
     }]
     assert "1. 🎬 Watch party" in text
 
@@ -109,11 +111,30 @@ async def test_without_any_calendar_a_plan_uses_evenings_and_weekends():
 
 
 async def test_a_new_request_replaces_an_open_plan():
-    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}, {"id": 4, "group_id": 7, "status": "confirmed"}])
+    made = "2026-10-20T00:00:00+00:00"
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": made},
+                      {"id": 4, "group_id": 7, "status": "confirmed", "created_at": made}])
     block = [(at(0, 23), at(1, 2))]
     await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
-    assert [name for name, _ in db.calls] == ["cancel_plan", "propose_plan"]
-    assert db.calls[0][1] == {"plan_id": 5}
+    assert [name for name, _ in db.calls] == ["propose_plan", "cancel_plan"]
+    assert db.calls[1][1] == {"plan_id": 5}
+
+
+async def test_an_open_plan_survives_when_no_time_suits_everyone():
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": "2026-10-20T00:00:00+00:00"}])
+    maya, sam = [(at(0, 22), at(1, 2))], [(at(2, 22), at(3, 2))]
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=maya), FriendUpdate(SAM, free_blocks=sam)])
+    assert [name for name, _ in db.calls] == ["post_feed_item"]
+    assert "still open for votes" in text
+
+
+async def test_an_open_plan_survives_when_the_new_one_is_refused():
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": "2026-10-20T00:00:00+00:00"}])
+    db.reject = "no such group"
+    block = [(at(0, 23), at(1, 2))]
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
+    assert "couldn't post" in text
+    assert db.attempts == ["propose_plan"]
 
 
 async def test_propose_prefers_times_after_a_heavy_week():
@@ -227,8 +248,9 @@ async def test_fallback_mixes_a_nearby_meetup_with_virtual_options():
 
 
 class IdeasLlm:
-    def __init__(self, reply):
+    def __init__(self, reply, links=()):
         self.reply = reply
+        self.last_links = list(links)
         self.prompts = []
 
     async def search_json(self, system, prompt):
@@ -236,16 +258,21 @@ class IdeasLlm:
         return self.reply
 
 
-async def test_claude_ideas_become_the_options():
-    reply = {"title": "Movie night + Brooklyn brunch 🎬", "options": [
-        {"slot": 2, "label": "🥯 Brunch at a Brooklyn spot", "detail": "Maya and Ben, celebrate the 10K.",
-         "in_person": ["Maya", "Ben"]},
-        {"slot": 1, "label": "🎬 Watch party: a new release", "detail": "Everyone streams it together.", "in_person": []},
+async def works(http, url):
+    return True
+
+
+async def test_claude_ideas_become_the_options(monkeypatch):
+    reply = {"options": [
+        {"slot": 2, "name": "Brooklyn brunch", "label": "🥯 Brunch at a Brooklyn spot", "detail": "Maya and Ben, celebrate the 10K.",
+         "in_person": ["Maya", "Ben"], "price_min": 15, "price_max": 24.5, "link": "https://brunch.example/book", "place": "Brunch Spot, Brooklyn"},
+        {"slot": 1, "name": "Movie night", "label": "🎬 Watch party: a new release", "detail": "Everyone streams it together.", "in_person": []},
         # Dropped: Jordan isn't close to Maya, and slot 9 doesn't exist.
         {"slot": 3, "label": "🍕 Pizza", "detail": "", "in_person": ["Maya", "Jordan"]},
         {"slot": 9, "label": "🎮 Games", "detail": "", "in_person": []},
     ]}
-    llm = IdeasLlm(reply)
+    llm = IdeasLlm(reply, ["https://brunch.example/book/"])
+    monkeypatch.setattr("agent_service.activities.link_works", works)
     db = FakeDb(feed_item=[
         {"id": id, "group_id": 7, "friend_id": who, "kind": "message", "text": text}
         for id, who, text in [(2, 3, "anyone seen the new season?"), (1, 1, "we should catch up")]
@@ -262,16 +289,19 @@ async def test_claude_ideas_become_the_options():
     assert prompt.index("Maya: we should catch up") < prompt.index("Jordan: anyone seen the new season?")
     assert "1. Sat Oct 24, 7:00 PM EDT / 4:00 PM PDT" in prompt
     (_, body), = db.calls
-    assert body["title"] == "Movie night + Brooklyn brunch 🎬"
+    assert body["title"] == "Brooklyn brunch + Movie night"
     options = body["options"]
-    assert options == [
+    assert options[:2] == [
         {"label": "🥯 Brunch at a Brooklyn spot · Sun Oct 25, 7:00 PM EDT",
-         "detail": "Maya and Ben, celebrate the 10K. · Everyone's free for 3h+",
-         "startsAt": "2026-10-25T23:00:00+00:00"},
+         "detail": "Maya and Ben, celebrate the 10K. · About $15–25 each · Everyone's free for 3h+",
+         "startsAt": "2026-10-25T23:00:00+00:00", "link": "https://brunch.example/book/",
+         "mapLink": "https://www.google.com/maps/search/?api=1&query=Brunch+Spot%2C+Brooklyn"},
         {"label": "🎬 Watch party: a new release · Sat Oct 24, 7:00 PM EDT / 4:00 PM PDT",
          "detail": "Everyone streams it together. · Everyone's free for 3h+",
-         "startsAt": "2026-10-24T23:00:00+00:00"},
+         "startsAt": "2026-10-24T23:00:00+00:00", "link": "", "mapLink": ""},
     ]
+    # Claude only filled two of the three times, so a simple idea takes the last.
+    assert [o["startsAt"][:10] for o in options[2:]] == ["2026-10-26"]
     assert "1. 🥯 Brunch" in text
 
 
