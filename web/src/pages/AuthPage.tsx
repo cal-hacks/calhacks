@@ -36,6 +36,7 @@ export function AuthPage() {
         <GoogleButton />
         <p className="muted small center">We use your Google name and email to make your account. Calendar access is separate, and up to you.</p>
         {EMAIL_LOGIN && <EmailForm />}
+        <p className="muted small center"><a href="/about.html">About {APP_NAME}</a> · <a href="/privacy.html">Privacy policy</a></p>
       </section>
     </div>
   );

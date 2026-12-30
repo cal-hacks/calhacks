@@ -28,7 +28,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .auth import current_friend
-from .google_calendar import TOKEN_URL, GoogleToken, OAuthClient, sync_friend
+from .google_calendar import TOKEN_URL, GoogleToken, OAuthClient, disconnect, sync_friend
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -163,3 +163,9 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     return RedirectResponse(
         with_params(pending.return_to, connected="google", account=account, calendar=status), status_code=303
     )
+
+
+@router.post("/oauth/google/disconnect")
+async def disconnect_google(friend_id: Friend, request: Request):
+    """The app's Disconnect button: forget the login and revoke it at Google."""
+    return {"revoked": await disconnect(request.app.state.google, request.app.state.tokens, friend_id)}
