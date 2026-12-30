@@ -140,8 +140,8 @@ async def test_catch_up_message_proposes_plan():
 
 
 async def test_plan_ideas_use_the_chat_and_what_friends_shared():
-    ideas = {"title": "Game night 🎮", "options": [
-        {"slot": 1, "label": "🎮 Gartic Phone night", "detail": "Sam's been asking for a rematch.", "in_person": []},
+    ideas = {"options": [
+        {"slot": 1, "name": "Gartic Phone night", "label": "🎮 Gartic Phone night", "detail": "Sam's been asking for a rematch.", "in_person": []},
     ]}
     db, w = setup()
     w.llm.ideas = ideas
@@ -160,7 +160,7 @@ async def test_plan_ideas_use_the_chat_and_what_friends_shared():
     assert "Maya: hey" in prompt and "Sam: let's catch up, I miss gartic" in prompt
     assert "Maya: ran a 10K" in prompt
     (_, args), = db.calls
-    assert args["title"] == "Game night 🎮"
+    assert args["title"] == "Gartic Phone night"
     option, = args["options"]
     assert option["label"].startswith("🎮 Gartic Phone night · ")
     assert option["startsAt"] == start.isoformat()

@@ -7,6 +7,7 @@ import type { User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
 import { NotificationSettings } from "../components/Notifications";
 import { Toggle } from "../components/Toggle";
+import { BudgetSettings } from "../components/BudgetSettings";
 import { PermissionCards } from "../components/PermissionCards";
 import { ReminderSettings } from "../components/ReminderSettings";
 import { BlockedPeople } from "../components/Safety";
@@ -34,6 +35,13 @@ export function SettingsPage() {
           <p className="muted small">A nudge when there's a good reason to get together.</p>
         </div>
         <ReminderSettings />
+      </section>
+      <section className="stack">
+        <div className="section-head">
+          <h2>Plan budget</h2>
+          <p className="muted small">Waggle picks plans that fit everyone in the chat. Prices are estimates.</p>
+        </div>
+        <BudgetSettings key={me.id} />
       </section>
       <BlockedPeople />
       <AccountSection me={me} />

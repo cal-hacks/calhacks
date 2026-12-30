@@ -5,10 +5,15 @@ Kept apart from the uAgents wiring so it can be tested without Agentverse.
 
 import json
 import logging
+import math
 import re
 from datetime import UTC, datetime, timedelta
 
-from .activities import GEOCODER, Geocoder, Idea, Nearby, fallback_ideas, locate_friends, miles_between, suggest
+from .activities import (
+    GEOCODER, Geocoder, Idea, Nearby, Preferences, fallback_ideas, locate_friends, miles_between, price_text, suggest,
+)
+from .config import plans_per_day
+from .costs import spending_on
 from .events import EVENTS, chat_name
 from .google_calendar import candidate_windows
 from .group import Friend, FriendUpdate, common_free_windows, format_time
@@ -47,7 +52,8 @@ async def digest(llm: Llm, updates: list[FriendUpdate]) -> str:
         + (" | ".join(u.highlights) if u.highlights else "nothing shared")
         for u in updates
     )
-    return await llm.write(DIGEST_SYSTEM, facts) or plain_digest(updates)
+    with spending_on("digest"):
+        return await llm.write(DIGEST_SYSTEM, facts) or plain_digest(updates)
 
 
 async def recent_messages(db: Db, group_id: int, friends: list[Friend], limit: int = 20) -> list[str]:
@@ -76,6 +82,29 @@ def usual_free_times(updates: list[FriendUpdate], now: datetime) -> list[tuple[d
     return common_free_windows(usual, limit=7)
 
 
+async def over_limit(db: Db, group_id: int, now: datetime) -> str | None:
+    """What to tell a chat that has had its plans for the day, or None if it can have another.
+
+    Each plan is a paid web search. Any 24 hours count rather than a calendar
+    day, because the friends in a chat live in different time zones.
+    """
+    limit = plans_per_day()
+    if limit <= 0:
+        return None
+    recent = await db.select("plan", "id, created_at", group_id=group_id, latest=limit)
+    if len(recent) < limit:
+        return None
+    wait = recent[0]["created_at"] + timedelta(days=1) - now
+    if wait <= timedelta(0):
+        return None
+    hours = math.ceil(wait / timedelta(hours=1))
+    return (
+        f"I've reached my limit for this chat: {limit} plan{'s' if limit > 1 else ''} in 24 hours. "
+        f"Ask me again in about {'an hour' if hours == 1 else f'{hours} hours'}! "
+        "If a plan is still open, you can keep voting on it."
+    )
+
+
 async def propose(
     db: Db,
     group_id: int,
@@ -91,6 +120,11 @@ async def propose(
     (with web search) picks timely ideas; without it, simple ones still post.
     Asking again while a plan is still open replaces it, if there's a new one to post.
     """
+    if sorry := await over_limit(db, group_id, datetime.now(UTC)):
+        await EVENTS.emit("think", "This chat has had its plans for today", group=group_id)
+        await db.call("post_feed_item", group_id=group_id, friend_id=0, kind="note", text=sorry)
+        return sorry
+
     friends = [u.friend for u in updates]
     guessing = not any(u.free_blocks for u in updates)
     windows = usual_free_times(updates, datetime.now(UTC)) if guessing else common_free_windows(updates, limit=7)
@@ -124,19 +158,24 @@ async def propose(
     )
 
     geo = geo or GEOCODER
-    nearby = await locate_friends(friends, geo)
+    context = await db.call("plan_context", group_id=group_id)
+    # The lowest budget in the chat. Private: it only filters ideas, and is never shown, logged or sent to Claude.
+    budget = context["budget"]
+    likes = Preferences(context["interests"], context["dietary"], context["avoid"])
+    nearby = await locate_friends(friends, geo, context["travel_miles"])
     await explain_nearby(nearby, geo, group_id)
     messages = await recent_messages(db, group_id, friends)
     starts = [start for start, _ in picked]
     searching = llm is not None and getattr(llm, "available", True)
     if searching:
         await EVENTS.emit("think", "Asking Claude for ideas, with web search", detail="Reads the chat and what friends shared", group=group_id)
-    suggested = await suggest(llm, friends, nearby, updates, starts, messages)
+    with spending_on("plan"):
+        suggested = await suggest(llm, friends, nearby, updates, starts, messages, likes=likes, budget=budget)
     for query in getattr(llm, "last_queries", []):
         await EVENTS.emit("search", f"Searched “{query}”", group=group_id, pause=True)
     if suggested is None and searching:
         await EVENTS.emit("think", "Search took too long: using quick ideas", group=group_id)
-    title, ideas = suggested or ("", fallback_ideas(friends, nearby, len(picked)))
+    title, ideas = suggested or ("", fallback_ideas(friends, nearby, len(picked), budget))
     options = []
     for idea in ideas:
         start, end = picked[idea.window]
@@ -146,8 +185,10 @@ async def propose(
         )
         options.append({
             "label": f"{idea.label} · {format_time(start, idea.who)}",
-            "detail": f"{idea.detail} · {free}" if idea.detail else free,
+            "detail": " · ".join(filter(None, [idea.detail, price_text(idea.price), free])),
             "startsAt": start.isoformat(),
+            "link": idea.link,
+            "mapLink": idea.map_link,
         })
     # A new plan replaces one still waiting for votes, so a chat is never stuck
     # behind a plan nobody voted on. The old one goes only once the new one is up.

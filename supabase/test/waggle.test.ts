@@ -44,7 +44,7 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'plan_context', 'log_claude_call', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
@@ -739,6 +739,63 @@ describe('blocking and reporting', () => {
   });
 });
 
+describe('plan ideas', () => {
+  const context = (g = group) => call(agent, 'plan_context', { group_id: g });
+
+  test('a budget is only for its owner; planning gets the lowest, without whose it is', async () => {
+    expect((await context()).budget).toBeNull();
+    await call(maya.who, 'set_budget', { dollars: 60 });
+    await call(sam.who, 'set_budget', { dollars: 15 });
+    expect(await context()).toEqual({ budget: 15, interests: '', dietary: '', avoid: '', travel_miles: 20 });
+    expect((await context(await dm(maya.id, jordan.id))).budget).toBe(60); // Sam isn't in that chat
+    expect(await call(sam.who, 'my_budget')).toBe(15);
+    expect(await call(jordan.who, 'my_budget')).toBeNull();
+    await expect(call(maya.who, 'plan_context', { group_id: group })).rejects.toThrow(/permission denied/);
+    for (const who of [maya.who, agent]) await expect(as(who, 'select * from app.budget')).rejects.toThrow(/permission denied/);
+    await call(sam.who, 'set_budget', { dollars: 0 });
+    expect((await context()).budget).toBe(0);
+    await call(sam.who, 'set_budget', { dollars: null });
+    expect((await context()).budget).toBe(60);
+    await expect(call(sam.who, 'set_budget', { dollars: -1 })).rejects.toThrow(/between/);
+  });
+
+  test('changing a budget tells nobody', async () => {
+    await db.exec('truncate realtime.messages');
+    await call(sam.who, 'set_budget', { dollars: 15 });
+    expect(await all('select * from realtime.messages')).toEqual([]);
+  });
+
+  test('a budget goes with its owner', async () => {
+    const nina = await signUp('nina');
+    await call(nina.who, 'set_budget', { dollars: 5 });
+    await call(nina.who, 'delete_account');
+    expect(await all('select * from app.budget where friend_id = $1', [nina.id])).toEqual([]);
+  });
+
+  test('anyone in a chat can see and change what it likes, and nobody else', async () => {
+    const set = (p: Person, more = {}) => call(p.who, 'set_group_preferences',
+      { group_id: group, interests: ' climbing ', dietary: 'vegetarian', avoid: 'loud bars', travel_miles: 50, ...more });
+    await set(maya);
+    expect(await seen(sam, 'group_preferences')).toEqual([{ group_id: group, interests: 'climbing', dietary: 'vegetarian', avoid: 'loud bars', travel_miles: 50 }]);
+    await set(sam, { interests: 'films' });
+    expect(await context()).toMatchObject({ interests: 'films', travel_miles: 50 });
+    const nina = await signUp('nina');
+    expect(await seen(nina, 'group_preferences')).toEqual([]);
+    await expect(set(nina)).rejects.toThrow(/not in this group/);
+    await expect(set(maya, { avoid: 'x'.repeat(201) })).rejects.toThrow(/200/);
+    await expect(set(maya, { travel_miles: 7 })).rejects.toThrow(/miles/);
+  });
+
+  test('options can carry links, which must be https', async () => {
+    const propose = (option: object) => call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [{ label: 'Tacos', ...option }] });
+    const plan = await propose({ link: 'https://example.com/book', mapLink: 'https://maps.example.com/?q=tacos' });
+    expect((await seen(sam, 'plan_option')).find(o => o.plan_id === plan)).toMatchObject({ link: 'https://example.com/book', map_link: 'https://maps.example.com/?q=tacos' });
+    await expect(propose({ link: 'javascript:alert(1)' })).rejects.toThrow(/link/);
+    const plain = await propose({});
+    expect((await seen(sam, 'plan_option')).find(o => o.plan_id === plain)).toMatchObject({ link: '', map_link: '' });
+  });
+});
+
 describe('deleting an account', () => {
   const leavesNoTrace = async (remove: (nina: Person) => Promise<unknown>) => {
     const count = async (): Promise<Record<string, number>> => {
@@ -1104,5 +1161,158 @@ describe('birthday and holiday reminders', () => {
     expect(gaps).toEqual([]);
     const days = await all("select day::text from holiday_date where holiday_key = 'thanksgiving' order by 1 limit 4");
     expect(days.map(d => d.day)).toEqual(['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22']);
+  });
+});
+
+describe('goals saved to the account', () => {
+  const goal = (id: string, more = {}) => ({
+    id, title: 'Swim', category: 'fitness', period: 'weekly', target: 2, unit: 'times', direction: 'atLeast',
+    trackBy: 'manual', shareWithFriends: true, archived: false, createdAt: 1_790_000_000_123, ...more,
+  });
+  const log = (id: string, goalId: string, more = {}) =>
+    ({ id, goalId, amount: 1, date: today(), source: 'manual', createdAt: 1_790_000_100_456, ...more });
+  const sync = (p: Person, args = {}) => call(p.who, 'sync_goals', { today: today(), ...args });
+  const shared = async (p: Person, title = 'Swim') => (await all('select * from goal where friend_id = $1 and description = $2', [p.id, title]));
+  const age = (id: number) => all("update goal set created_at = now() - interval '1 day' where id = $1 returning id", [id]);
+
+  test('a device’s goals and history come back exactly, on any device', async () => {
+    const goals = [goal('g1', { place: 'YMCA' }), goal('g2', { title: 'Screen time', direction: 'atMost', shareWithFriends: false, createdAt: 1_790_000_000_999 })];
+    const logs = [log('l1', 'g1', { note: 'cold' }), log('l2', 'g2', { amount: 0, date: '2025-02-03', createdAt: 1_790_000_100_999 })];
+    const saved = { merged: {}, goals, logs };
+    expect(await sync(maya, { first: true, goals, logs })).toEqual(saved);
+    expect(await sync(maya, { first: true, goals, logs })).toEqual(saved); // sent twice
+    expect(await sync(maya)).toEqual(saved);
+    expect((await sync(sam)).goals).toEqual([]);
+  });
+
+  test('nobody else can read them, not even the agents', async () => {
+    await sync(maya, { first: true, goals: [goal('g1', { shareWithFriends: false })], logs: [log('l1', 'g1')] });
+    for (const t of ['my_goal', 'goal_log']) {
+      expect(await seen(maya, t), t).toHaveLength(1);
+      expect(await seen(sam, t), t).toEqual([]);
+      await expect(as(agent, `select * from ${t}`), t).rejects.toThrow(/permission denied/);
+    }
+    expect(await shared(maya)).toEqual([]);
+    await expect(sync({ who: agent, id: 0 })).rejects.toThrow(/permission denied/);
+  });
+
+  test('the same goal made on two devices becomes one, with both histories', async () => {
+    await sync(maya, { first: true, goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    for (let i = 0; i < 2; i++) {
+      const out = await sync(maya, { first: true, goals: [goal('gX', { title: 'swim', target: 9 }), goal('gY', { period: 'daily' })], logs: [log('lX', 'gX')] });
+      expect(out.merged).toEqual({ gX: 'g1' });
+      expect(out.goals.map((g: any) => [g.id, g.target])).toEqual([['g1', 2], ['gY', 2]]);
+      expect(out.logs.map((l: any) => [l.id, l.goalId])).toEqual([['l1', 'g1'], ['lX', 'g1']]);
+    }
+  });
+
+  test('a first sync overwrites nothing, and sample history isn’t doubled', async () => {
+    await sync(maya, { first: true, goals: [goal('s')], logs: [log('seed0', 's', { source: 'seed' })] });
+    await sync(maya, { goals: [goal('s', { title: 'Swim far' })] });
+    const out = await sync(maya, { first: true, goals: [goal('s')], logs: [log('seed0', 's', { source: 'seed', amount: 5 }), log('seed1', 's', { source: 'seed' }), log('mine', 's')] });
+    expect(out.goals[0].title).toBe('Swim far');
+    expect(out.logs.map((l: any) => [l.id, l.amount])).toEqual([['mine', 1], ['seed0', 1]]);
+  });
+
+  test('deleting takes the history and the shared goal; late history for it is dropped', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    expect(await shared(maya)).toMatchObject([{ progress: 1 }]);
+    await sync(maya, { gone_goals: ['g1'] });
+    expect(await sync(maya, { logs: [log('l2', 'g1')] })).toEqual({ merged: {}, goals: [], logs: [] });
+    expect(await shared(maya)).toEqual([]);
+    expect(await all('select * from goal_log')).toEqual([]);
+  });
+
+  test('carrying over keeps the shared goal and who it’s hidden from, also when renamed', async () => {
+    const id = await call(maya.who, 'set_goal', { description: 'Swim', target: 2 });
+    await call(maya.who, 'set_goal_sharing', { goal_id: id, friend_id: sam.id, share: false });
+    await sync(maya, { first: true, goals: [goal('g1')] });
+    await sync(maya, { goals: [goal('g1', { title: 'Swim more', target: 3 })] });
+    expect(await shared(maya, 'Swim more')).toMatchObject([{ id, target: 3 }]);
+    expect(await shared(maya)).toEqual([]);
+    expect(await seen(maya, 'hidden_goal')).toEqual([{ goal_id: id, friend_id: sam.id }]);
+    await sync(maya, { goals: [goal('g1', { title: 'Swim more', shareWithFriends: false })] });
+    expect(await shared(maya, 'Swim more')).toEqual([]);
+  });
+
+  test('two devices reach a goal together: one win, and a device with old news doesn’t undo it', async () => {
+    await sync(maya, { goals: [goal('g1')] });
+    const [{ id }] = await shared(maya);
+    await age(id);
+    await sync(maya, { logs: [log('phone', 'g1')] });
+    expect((await shared(maya))[0]).toMatchObject({ progress: 1, status: 'active', won_at: null });
+    await sync(maya, { logs: [log('laptop', 'g1')] });
+    expect((await shared(maya))[0].won_at).not.toBeNull();
+    await call(agent, 'post_goal_win', { goal_id: id, text: 'Maya swam 🎯' });
+    await sync(maya);
+    expect((await shared(maya))[0]).toMatchObject({ progress: 2, status: 'done', won_at: null });
+  });
+
+  test('a new period starts over, so the goal can be won again', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await sync(maya, { today: yesterday, goals: [goal('g1', { period: 'daily', target: 1 })], logs: [log('l1', 'g1', { date: yesterday })] });
+    const [{ id, status }] = await shared(maya);
+    expect(status).toBe('done');
+    await age(id);
+    await sync(maya, { logs: [log('l2', 'g1')] });
+    expect((await shared(maya))[0]).toMatchObject({ progress: 1, status: 'done' });
+    expect((await shared(maya))[0].won_at).not.toBeNull();
+  });
+
+  test('periods are the app’s: weeks from Monday, then month and year', async () => {
+    const day = new Date(today() + 'T12:00Z');
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const monday = new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * 86_400_000);
+    const first = { weekly: iso(monday), monthly: today().slice(0, 8) + '01', yearly: today().slice(0, 5) + '01-01' };
+    for (const [period, start] of Object.entries(first)) {
+      const before = iso(new Date(Date.parse(start + 'T12:00Z') - 86_400_000));
+      await sync(maya, { goals: [goal(period, { title: period, period, target: 99 })],
+        logs: [log(`${period}1`, period, { date: start }), log(`${period}2`, period, { date: before, amount: 50 })] });
+      expect((await shared(maya, period))[0].progress, period).toBe(1);
+    }
+  });
+
+  test('moving the target isn’t a win', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    await age((await shared(maya))[0].id);
+    await sync(maya, { goals: [goal('g1', { target: 1 })] });
+    expect((await shared(maya))[0]).toMatchObject({ target: 1, status: 'done', won_at: null });
+  });
+
+  test('other devices hear about a change, and only a change', async () => {
+    const heard = async (args = {}) => {
+      await db.exec('truncate realtime.messages');
+      await sync(maya, args);
+      return (await all("select topic from realtime.messages where payload ->> 'what' = 'goals'")).map(m => m.topic);
+    };
+    expect(await heard({ goals: [goal('g1')] })).toEqual([`friend:${maya.id}`]);
+    expect(await heard()).toEqual([]);
+  });
+
+  test('deleting the account deletes them', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    await call(maya.who, 'delete_account');
+    expect([...(await all('select id from my_goal')), ...(await all('select id from goal_log'))]).toEqual([]);
+  });
+});
+
+describe('what Claude costs', () => {
+  const spent = { purpose: 'plan', model: 'claude-opus-5-5', input_tokens: 9000, output_tokens: 800, cache_read_tokens: 0, cache_write_tokens: 0, searches: 3, cost_usd: 0.082 };
+
+  test('calls add up by day and purpose, and unknown costs are counted apart', async () => {
+    await call(agent, 'log_claude_call', spent);
+    await call(agent, 'log_claude_call', { ...spent, cost_usd: 0.1 });
+    await call(agent, 'log_claude_call', { ...spent, searches: 0, cost_usd: null });
+    const [row] = await all('select * from app.claude_costs');
+    expect(row).toMatchObject({ purpose: 'plan', calls: 3, unknown_cost: 1, searches: 6, cost_usd: '0.1820' });
+    await expect(as(maya.who, 'select * from app.claude_costs')).rejects.toThrow(/permission denied/);
+    await expect(call(maya.who, 'log_claude_call', spent)).rejects.toThrow(/permission denied/);
+  });
+
+  test('the coordinator can leave a chat a note, and it notifies nobody', async () => {
+    const before = await all('select count(*)::int as n from app.push');
+    await call(agent, 'post_feed_item', { group_id: group, friend_id: 0, kind: 'note', text: "I've reached my limit" });
+    expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ kind: 'note', friend_id: 0, created_by: 'agent' });
+    expect(await all('select count(*)::int as n from app.push')).toEqual(before);
   });
 });

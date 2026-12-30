@@ -5,6 +5,7 @@ import { router } from "expo-router";
 import { useDB } from "../../lib/db";
 import { currentUser, deleteGoal, logProgress } from "../../lib/api";
 import { CATEGORIES, GOAL_TEMPLATES, PERIODS, SOURCES } from "../../lib/meta";
+import { goalsSaved } from "../../lib/goalSync";
 import { currentProgress, formatAmount, streak } from "../../lib/goals";
 import { PERIOD_NOUN } from "../../lib/dates";
 import type { DB, Goal } from "../../lib/types";
@@ -43,6 +44,13 @@ export default function GoalsScreen() {
         </Chips>
       </View>
 
+      {goals.length > 0 && (
+        <Txt small muted>
+          {goalsSaved(db, me.id)
+            ? "✓ Saved to your account, so you'll see these goals wherever you sign in."
+            : "Not saved to your account yet. Stay online with Waggle open for a moment."}
+        </Txt>
+      )}
       {goals.length === 0 ? (
         <Card style={{ alignItems: "center", paddingVertical: 28 }}>
           <Txt muted center>No goals yet. Try a quick start above, like studying at the library for 2 hours a day.</Txt>

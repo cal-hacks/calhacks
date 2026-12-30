@@ -17,6 +17,8 @@ from fastapi import APIRouter, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from agent_service.costs import COSTS, spending_on
+
 from .tools import TOOLS
 
 # The repo-root .env is shared with agent_service; agent/.env still works.
@@ -42,7 +44,7 @@ Tone:
 - Don't interpret health data or offer diagnoses. If someone mentions struggling, be kind and suggest reaching out to a friend, without probing.
 - Plain text only: no markdown headings or tables, since replies are shown in a phone chat bubble."""
 
-client = anthropic.Anthropic()
+client = anthropic.AsyncAnthropic()
 
 # agent_service.main serves these routes too, next to the ingest endpoints.
 router = APIRouter()
@@ -65,13 +67,13 @@ def health() -> dict[str, str]:
 
 
 @router.post("/agent/chat", response_model=ChatResponse)
-def chat(req: ChatRequest, x_orbit_key: str | None = Header(default=None)) -> ChatResponse:
+async def chat(req: ChatRequest, x_orbit_key: str | None = Header(default=None)) -> ChatResponse:
     secret = os.getenv("ORBIT_SHARED_SECRET")
     if secret and x_orbit_key != secret:
         raise HTTPException(status_code=401, detail="Missing or wrong X-Orbit-Key")
 
     try:
-        response = client.beta.messages.create(
+        response = await client.beta.messages.create(
             model=MODEL,
             max_tokens=16000,
             # Stable prefix (tools + system) is cached across turns.
@@ -102,6 +104,8 @@ def chat(req: ChatRequest, x_orbit_key: str | None = Header(default=None)) -> Ch
             raise
         raise HTTPException(status_code=503, detail="The agent service has no Anthropic API key yet (set ANTHROPIC_API_KEY in agent/.env).") from e
 
+    with spending_on("coach"):
+        await COSTS.record(response)
     return ChatResponse(
         content=[block.to_dict() for block in response.content],
         stop_reason=response.stop_reason,

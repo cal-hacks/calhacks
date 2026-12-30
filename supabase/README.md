@@ -31,7 +31,7 @@ it stops. The apps use it by default in development.
   `vote_plan`, ...), which check the rules. A refusal has code `P0001` and a
   message meant for people.
 - **Live updates:** when something changes, the database sends `{"what": "feed"}`
-  (or `reactions`, `plans`, `social`, `me`, `reminders`, `agents`) to the private channel
+  (or `reactions`, `plans`, `social`, `me`, `goals`, `reminders`, `agents`) to the private channel
   `friend:<id>` of everyone who may see it, and the app reads that part again.
   The content itself never goes over the channel.
 - **Notifications:** triggers queue who should hear about what in `app.push`. The
@@ -44,11 +44,32 @@ it stops. The apps use it by default in development.
 - **Blocks and reports:** `block_person()` ends the friendship; row level security
   then hides the other's messages in shared groups. Read reports in the SQL Editor:
   `select r.*, a.username as reporter, b.username as about from report r join friend a on a.id = r.reporter_id join friend b on b.id = r.about_id order by r.id desc;`
+- **Goals:** a person's goals and history are in `my_goal` and `goal_log`, which
+  only they can read. `sync_goals()` saves what changed on a device and returns
+  everything. Goals the agents may share also get a row in `goal`, with this
+  period's progress, which `sync_goals()` keeps in step.
 - **Reminders:** `my_reminders()` works out which friends' birthdays and chosen
   holidays fall in the next week each time an app asks. Holidays that move, such
   as Easter and Diwali, have dates up to 2029 in `holiday_date`; add more after.
+- **Budgets:** `my_budget()` shows people only their own. `plan_context()` gives the
+  agent service the lowest in a chat, without whose it is. It drops ideas that cost
+  more after Claude answers; Claude and the chat are never told there's a budget.
 - **Agents:** the agent service uses the secret key, which skips row level
   security. Only it can post as an agent.
+
+## What Claude costs
+
+One row per Claude call lands in `app.claude_call`, which no app can read. In the
+SQL Editor:
+
+```sql
+select * from app.claude_costs;                              -- by day and purpose
+select date_trunc('month', called_at) as month, sum(cost_usd) from app.claude_call group by 1;
+```
+
+`unknown_cost` counts calls the agent service stopped waiting for (a plan search
+past `SEARCH_TIMEOUT_S`). Claude may still bill those, so the invoice in the Claude Console
+can be higher than these totals.
 
 ## Setting up the real project
 
