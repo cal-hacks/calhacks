@@ -6,6 +6,7 @@ import { TIMEZONES } from "../lib/meta";
 import type { User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
 import { NotificationSettings } from "../components/Notifications";
+import { NudgeSettings } from "../components/Nudges";
 import { Toggle } from "../components/Toggle";
 import { BudgetSettings } from "../components/BudgetSettings";
 import { PermissionCards } from "../components/PermissionCards";
@@ -35,6 +36,13 @@ export function SettingsPage() {
           <p className="muted small">A nudge when there's a good reason to get together.</p>
         </div>
         <ReminderSettings />
+      </section>
+      <section className="stack">
+        <div className="section-head">
+          <h2>Staying in touch</h2>
+          <p className="muted small">Small nudges to say hi.</p>
+        </div>
+        <NudgeSettings />
       </section>
       <section className="stack">
         <div className="section-head">

@@ -101,7 +101,7 @@ It runs every 3 s inside the agents process. Seed data is never posted, and the 
 | Workout, 10k+ steps | health is shared as highlights | `highlight` |
 | Screen Time | lowest in the group (praise); highest only if the friend allowed roasts | `highlight` / `roast` |
 | Photo | unusual enough (score ≥ 0.6); photos must be shared as highlights | `obscure_place` |
-| Sleep, Canvas deadlines | never: planning and check-on-me only | |
+| Sleep, Canvas deadlines | never: planning only | |
 | Weekly recap | Sunday 6 PM where the friend lives, for chats with someone on "Weekly recap" (`post_recaps`) | `highlight` |
 | "we should catch up" in the chat | coordinator finds shared free time, preferring times after anyone's heavy week | `plan_proposal` |
 

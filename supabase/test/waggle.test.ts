@@ -629,6 +629,58 @@ describe('plans', () => {
   });
 });
 
+describe('maybe, and another time', () => {
+  const soon = () => new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3 * 86_400_000);
+  let id: number, a: number, b: number;
+  beforeEach(async () => {
+    id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [
+      { label: 'Tacos · Sat Jan 2, 6:00 PM PST', detail: "Mission St · Everyone's free for 3h+; after Sam's deadlines", startsAt: new Date(Date.now() + 86_400_000).toISOString(), mapLink: 'https://maps.example.com/' },
+      { label: 'Ramen' }] });
+    [a, b] = (await all('select id from plan_option where plan_id = $1 order by id', [id])).map(o => o.id);
+  });
+  const maybes = async (p: Person) => (await as(p.who, 'select option_id, friend_id from plan_maybe order by 1, 2'));
+
+  test('a maybe shows but never counts, and swaps with a vote', async () => {
+    for (const p of [maya, sam, jordan]) await call(p.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await maybes(sam)).toHaveLength(3);
+    expect((await all('select status from plan where id = $1', [id]))[0].status).toBe('open');
+    await call(maya.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect((await maybes(sam)).map(m => m.friend_id)).toEqual([sam.id, jordan.id]);
+    await call(maya.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await all('select * from plan_vote where plan_id = $1', [id])).toEqual([]);
+    await call(maya.who, 'maybe_option', { option_id: a, maybe: false });
+    expect((await maybes(sam)).map(m => m.friend_id)).toEqual([sam.id, jordan.id]);
+  });
+
+  test('another time becomes an option with your vote, and the chat hears', async () => {
+    const at = soon();
+    const added = await call(sam.who, 'suggest_time', { option_id: a, starts_at: at.toISOString() });
+    const o = (await seen(maya, 'plan_option')).find(x => x.id === added)!;
+    expect(o.label).toMatch(/^Tacos · \w{3} \w{3} \d{1,2}, \d{1,2}:\d\d [AP]M \w+/);
+    expect(o).toMatchObject({ detail: 'Mission St', suggested_by: sam.id, map_link: 'https://maps.example.com/' });
+    expect(new Date(o.starts_at)).toEqual(at);
+    expect(await all('select friend_id, option_id from plan_vote where plan_id = $1', [id])).toEqual([{ friend_id: sam.id, option_id: added }]);
+    expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ friend_id: sam.id, kind: 'message', text: expect.stringMatching(/^How about .* for Tacos\?/) });
+    await expect(call(maya.who, 'suggest_time', { option_id: a, starts_at: at.toISOString() })).rejects.toThrow(/already an option/);
+    await call(sam.who, 'suggest_time', { option_id: b, starts_at: at.toISOString() });
+    await expect(call(sam.who, 'suggest_time', { option_id: b, starts_at: new Date(+at + 3600_000).toISOString() })).rejects.toThrow(/already suggested 2/);
+  });
+
+  test('only for people in the chat, times ahead and open plans', async () => {
+    const nina = await signUp('nina');
+    const at = soon().toISOString();
+    await expect(call(nina.who, 'suggest_time', { option_id: a, starts_at: at })).rejects.toThrow(/no such option/);
+    await expect(call(nina.who, 'maybe_option', { option_id: a, maybe: true })).rejects.toThrow(/no such option/);
+    await call(sam.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await maybes(nina)).toEqual([]);
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: '2020-01-01T00:00:00Z' })).rejects.toThrow(/passed/);
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: '2099-01-01T00:00:00Z' })).rejects.toThrow(/60 days/);
+    await call(maya.who, 'cancel_plan', { plan_id: id });
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: at })).rejects.toThrow(/cancelled/);
+    await expect(call(sam.who, 'maybe_option', { option_id: a, maybe: true })).rejects.toThrow(/cancelled/);
+  });
+});
+
 describe('a plan anyone can vote on', () => {
   const key = (n: number) => String(n).padStart(32, '0');
   const open = (token: string, guest = '', who: Who = signedOut) => call(who, 'shared_plan', { token, guest });
@@ -1185,6 +1237,135 @@ describe('notifications', () => {
   });
 });
 
+describe('nudges to get in touch', () => {
+  const nudges = (p: Person) => as(p.who, 'select kind, friend_id, group_id, label, day::text as day, key from my_nudges()');
+  const kinds = async (p: Person) => (await nudges(p)).map(n => n.kind);
+  const find = () => call(agent, 'find_nudges');
+  /** Moves everything that happened between people `days` into the past. */
+  const age = async (days: number) => {
+    for (const t of ['feed_item', 'friendship', 'checkin']) await db.query(`update public.${t} set created_at = created_at - make_interval(days => $1)`, [days]);
+    await db.query('update public.friend_settings set check_since = check_since - make_interval(days => $1)', [days]);
+  };
+  const checkOn = (p: Person, trusted: number[], nudge_preview: boolean) =>
+    call(p.who, 'set_friend_settings', { roast_ok: false, check_on_me: true, trusted_friend_ids: trusted, nudge_preview });
+  let nina: Person, omar: Person;
+  beforeEach(async () => {
+    await db.exec("update public.friend_settings set check_on_me = false; delete from public.goal_log");
+    nina = await signUp('nina');
+    omar = await signUp('omar');
+    await befriend(nina, omar);
+  });
+
+  test('one friend a week you haven’t talked to, until you do', async () => {
+    const pat = await signUp('pat');
+    await befriend(nina, pat);
+    await find();
+    expect(await nudges(nina)).toEqual([]);
+    await age(30);
+    await db.query('update public.friendship set created_at = created_at - interval \'1 day\' where to_id = $1 or from_id = $1', [pat.id]);
+    await find();
+    await find();
+    expect(await nudges(nina)).toMatchObject([{ kind: 'quiet', friend_id: pat.id }]);
+    expect(await nudges(omar)).toMatchObject([{ kind: 'quiet', friend_id: nina.id }]);
+    await call(nina.who, 'send_message', { group_id: await dm(nina.id, pat.id), text: 'hey' });
+    expect(await nudges(nina)).toEqual([]);
+    await find();
+    expect(await nudges(nina)).toEqual([]); // Omar waits for next week
+    await db.exec("update app.quiet_pick set picked_at = picked_at - interval '8 days'");
+    await find();
+    expect(await nudges(nina)).toMatchObject([{ kind: 'quiet', friend_id: omar.id }]);
+    await call(nina.who, 'hide_nudge', { key: (await nudges(nina))[0].key });
+    expect(await nudges(nina)).toEqual([]);
+    await expect(call(nina.who, 'find_nudges')).rejects.toThrow(/permission denied/);
+  });
+
+  test('it can be turned off, and a group counts only if you both wrote', async () => {
+    const both = await call(nina.who, 'create_group', { name: 'Both', friend_ids: [omar.id] });
+    await age(30);
+    await call(nina.who, 'send_message', { group_id: both, text: 'anyone?' });
+    await find();
+    expect(await kinds(nina)).toEqual(['quiet']);
+    await call(nina.who, 'set_nudges', { quiet: false, friendversaries: true });
+    expect(await nudges(nina)).toEqual([]);
+    await call(nina.who, 'set_nudges', { quiet: true, friendversaries: true });
+    await call(omar.who, 'send_message', { group_id: both, text: 'me!' });
+    expect(await nudges(nina)).toEqual([]);
+  });
+
+  test('friendversaries and plans from a year ago, for three days', async () => {
+    const chat = await dm(nina.id, omar.id);
+    const plan = await call(agent, 'propose_plan', { group_id: chat, title: 'Dinner', options: [{ label: 'Tacos · Sat' }] });
+    const [o] = await all('select id from plan_option where plan_id = $1', [plan]);
+    await call(agent, 'confirm_plan', { plan_id: plan, option_id: o.id });
+    const ago = async (days: number) => {
+      await db.query("update public.friendship set created_at = now() - interval '1 year' - make_interval(days => $1) where $2 in (from_id, to_id)", [days, nina.id]);
+      await db.query("update public.plan_option set starts_at = now() - interval '1 year' - make_interval(days => $1) where id = $2", [days, o.id]);
+    };
+    await ago(0);
+    expect(await nudges(nina)).toMatchObject([{ kind: 'friendversary', friend_id: omar.id }, { kind: 'memory', group_id: chat, label: 'Tacos · Sat' }]);
+    await ago(2);
+    expect(await kinds(nina)).toEqual(['friendversary', 'memory']);
+    await call(omar.who, 'set_nudges', { quiet: true, friendversaries: false });
+    expect(await nudges(omar)).toEqual([]);
+    await ago(4);
+    expect(await nudges(nina)).toEqual([]);
+    await ago(-2);
+    expect(await nudges(nina)).toEqual([]);
+  });
+
+  test('check on me asks first, then tells only the friends picked', async () => {
+    await call(nina.who, 'set_nudges', { quiet: false, friendversaries: false });
+    await call(omar.who, 'set_nudges', { quiet: false, friendversaries: false });
+    await checkOn(nina, [omar.id], true);
+    await find();
+    expect(await nudges(nina)).toEqual([]); // a week from when it was turned on
+    await age(8);
+    await find();
+    await find();
+    expect(await nudges(nina)).toMatchObject([{ kind: 'check_me', label: 'omar' }]);
+    expect(await nudges(omar)).toEqual([]);
+    await call(nina.who, 'answer_check', { yes: true });
+    expect(await nudges(nina)).toEqual([]);
+    expect(await nudges(omar)).toMatchObject([{ kind: 'check_on', friend_id: nina.id }]);
+    await call(nina.who, 'send_message', { group_id: await dm(nina.id, omar.id), text: 'back!' });
+    expect(await nudges(omar)).toEqual([]);
+  });
+
+  test('check on me: no means nobody hears, and it’s off unless you turn it on', async () => {
+    await call(omar.who, 'set_nudges', { quiet: false, friendversaries: false });
+    await age(8);
+    await find();
+    expect(await all('select * from nudge')).toEqual([]);
+    await checkOn(nina, [omar.id], true);
+    await age(8);
+    await find();
+    await call(nina.who, 'answer_check', { yes: false });
+    expect(await nudges(omar)).toEqual([]);
+    await find();
+    expect(await all("select * from nudge where status <> 'vetoed'")).toEqual([]);
+  });
+
+  test('check on me notifies whoever has to act', async () => {
+    for (const p of [nina, omar]) {
+      await call(p.who, 'set_nudges', { quiet: false, friendversaries: false });
+      await all('insert into app.push_settings (friend_id, quiet) values ($1, false)', [p.id]);
+      await all("insert into app.push_device (friend_id, endpoint, p256dh, auth) values ($1, $2, 'k', 'a')", [p.id, `https://web.push.apple.com/${p.id}`]);
+    }
+    const claim = async () => {
+      const out = (await call(agent, 'claim_pushes')) as { ids: number[]; title: string; url: string; tag: string }[];
+      await call(agent, 'finish_pushes', { sent: out.flatMap(p => p.ids), gone: [] });
+      return out.map(({ title, url, tag }) => ({ title, url, tag }));
+    };
+    await claim();
+    await checkOn(nina, [omar.id], true);
+    await age(8);
+    await find();
+    expect(await claim()).toEqual([{ title: 'Want a friend to check in?', url: '/', tag: 'check_me' }]);
+    await call(nina.who, 'answer_check', { yes: true });
+    expect(await claim()).toEqual([{ title: 'nina might like to hear from you', url: '/', tag: 'check_on' }]);
+  });
+});
+
 describe('birthday and holiday reminders', () => {
   /** A date `days` from today where Maya and Sam's friends live. */
   const inDays = async (days: number, who: Person) =>
@@ -1240,7 +1421,7 @@ describe('birthday and holiday reminders', () => {
     await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['diwali'] });
     await call(maya.who, 'set_birthday', { month: 2, day: 29 });
     await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['holi', 'nonsense', 'diwali', 'holi'] });
-    expect(await seen(maya, 'reminder_settings')).toEqual([
+    expect(await seen(maya, 'reminder_settings')).toMatchObject([
       { friend_id: maya.id, birth_month: 2, birth_day: 29, birthdays: false, holidays: ['holi', 'diwali'] }]);
   });
 
