@@ -6,93 +6,58 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_service.auth import hash_token
-from agent_service.stdb import ReducerRejected, StdbClient, camel
-
-# Shapes copied from a local SpacetimeDB 2.13 server.
-U64 = {"U64": []}
-STRING = {"String": []}
-TIMESTAMP = {"Product": {"elements": [
-    {"name": {"some": "__timestamp_micros_since_unix_epoch__"}, "algebraic_type": {"I64": []}}
-]}}
-IDENTITY = {"Product": {"elements": [
-    {"name": {"some": "__identity__"}, "algebraic_type": {"U256": []}}
-]}}
+from agent_service.db import Db, Rejected
+from tests.fakedb import FakeDb
 
 
-def option(inner):
-    return {"Sum": {"variants": [
-        {"name": {"some": "some"}, "algebraic_type": inner},
-        {"name": {"some": "none"}, "algebraic_type": {"Product": {"elements": []}}},
-    ]}}
+def client_with(handler, key="sb_secret_test") -> Db:
+    return Db("http://db", key, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
 
 
-def result(columns, rows):
-    return {
-        "schema": {"elements": [
-            {"name": {"some": name}, "algebraic_type": ty} for name, ty in columns
-        ]},
-        "rows": rows,
-    }
-
-
-def client_with(handler) -> StdbClient:
-    return StdbClient(
-        "http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    )
-
-
-def test_camel():
-    assert camel("group_id") == "groupId"
-    assert camel("reply_to_id") == "replyToId"
-    assert camel("text") == "text"
-
-
-async def test_call_sends_camel_case_args_and_token():
-    seen = {}
+async def test_call_sends_prefixed_args_and_the_key():
+    seen = []
 
     def handler(request: httpx.Request):
-        seen["url"] = str(request.url)
-        seen["auth"] = request.headers["authorization"]
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200)
+        seen.append(request)
+        return httpx.Response(200, json=12)
 
-    await client_with(handler).call("send_message", group_id=1, text="hi", reply_to_id=0)
-    assert seen == {
-        "url": "http://db/v1/database/calhacks/call/send_message",
-        "auth": "Bearer owner",
-        "body": {"groupId": 1, "text": "hi", "replyToId": 0},
-    }
-
-
-async def test_call_raises_reducer_rejected_on_530():
-    stdb = client_with(lambda r: httpx.Response(530, text="already posted about this friend today"))
-    with pytest.raises(ReducerRejected, match="already posted"):
-        await stdb.call("post_feed_item", group_id=1)
+    assert await client_with(handler).call("propose_plan", group_id=1, title="hi") == 12
+    assert str(seen[0].url) == "http://db/rest/v1/rpc/propose_plan"
+    assert json.loads(seen[0].content) == {"p_group_id": 1, "p_title": "hi"}
+    # Secret keys go in `apikey` only; Supabase rejects them as a bearer token.
+    assert seen[0].headers["apikey"] == "sb_secret_test" and "authorization" not in seen[0].headers
+    await client_with(handler, key="eyJ.old.jwt").call("propose_plan")
+    assert seen[1].headers["authorization"] == "Bearer eyJ.old.jwt"
 
 
-async def test_call_raises_on_bad_args():
-    stdb = client_with(lambda r: httpx.Response(400, text="unknown reducer argument"))
+async def test_a_rule_saying_no_is_rejected_and_anything_else_is_an_error():
+    db = client_with(lambda r: httpx.Response(400, json={"code": "P0001", "message": "already posted about this friend today"}))
+    with pytest.raises(Rejected, match="already posted"):
+        await db.call("post_feed_item", group_id=1)
+    db = client_with(lambda r: httpx.Response(400, json={"code": "23514", "message": "violates check constraint"}))
     with pytest.raises(httpx.HTTPStatusError):
-        await stdb.call("post_feed_item", group_id=1)
+        await db.call("post_feed_item", group_id=1)
 
 
-async def test_sql_decodes_rows():
-    body = [result(
-        [("id", U64), ("identity", option(IDENTITY)), ("name", STRING),
-         ("created_at", TIMESTAMP), ("trusted", {"Array": U64})],
-        [
-            [6, [1, []], "Jordan", [1792805400000000], []],
-            [5, [0, ["0xc200"]], "Sam", [0], [4, 6]],
-        ],
-    )]
-    stdb = client_with(lambda r: httpx.Response(200, json=body))
-    rows = await stdb.sql("SELECT ...")
-    assert rows == [
-        {"id": 6, "identity": None, "name": "Jordan",
-         "created_at": datetime(2026, 10, 24, 1, 30, tzinfo=UTC), "trusted": []},
-        {"id": 5, "identity": "0xc200", "name": "Sam",
-         "created_at": datetime(1970, 1, 1, tzinfo=UTC), "trusted": [4, 6]},
-    ]
+async def test_select_filters_and_decodes_times():
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json=[{"id": 6, "text": "hi", "created_at": "2026-10-24T01:30:00+00:00"}])
+
+    rows = await client_with(handler).select("feed_item", "id, text, created_at", after=5, group_id=7, is_direct=False)
+    assert rows == [{"id": 6, "text": "hi", "created_at": datetime(2026, 10, 24, 1, 30, tzinfo=UTC)}]
+    assert seen == [{"select": "id,text,created_at", "order": "id", "group_id": "eq.7", "is_direct": "eq.false",
+                     "id": "gt.5", "limit": "1000", "offset": "0"}]
+
+
+async def test_select_reads_past_the_row_limit():
+    fake = FakeDb(goal=[{"id": i} for i in range(1, 2501)])
+    db = fake.client()
+    assert [r["id"] for r in await db.select("goal", "id")] == list(range(1, 2501))
+    assert [r["id"] for r in await db.select("goal", "id", latest=3)] == [2498, 2499, 2500]
+    assert await db.newest("goal") == 2500 and await db.newest("plan") == 0
 
 
 # --- /me with an ingest token ---
@@ -100,24 +65,16 @@ async def test_sql_decodes_rows():
 MAYA_TOKEN = "maya-secret-token"
 
 
-def fake_db(request: httpx.Request):
-    query = request.content.decode()
-    if "FROM ingest_token" in query:
-        rows = [[1]] if hash_token(MAYA_TOKEN) in query else []
-        return httpx.Response(200, json=[result([("friend_id", U64)], rows)])
-    if "FROM friend" in query:
-        return httpx.Response(200, json=[result([("id", U64), ("name", STRING)], [[1, "Maya Chen"]])])
-    return httpx.Response(400, text="unexpected query")
-
-
 @pytest.fixture
 def api():
     from agent_service.main import app
 
-    app.state.stdb = client_with(fake_db)
+    app.state.db = FakeDb(
+        ingest_token=[{"friend_id": 1, "token_hash": hash_token(MAYA_TOKEN)}], friend=[{"id": 1, "name": "Maya Chen"}]
+    ).client()
     with TestClient(app) as client:
         yield client
-    del app.state.stdb
+    del app.state.db
 
 
 def test_me_with_valid_token(api):

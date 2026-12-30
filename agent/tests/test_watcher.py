@@ -1,67 +1,30 @@
 import json
-import re
 from datetime import UTC, datetime, timedelta
 
-import httpx
-
 from agent_service.group import Friend, FriendUpdate
-from agent_service.stdb import StdbClient
 from agent_service.watcher import Watcher
+from tests.fakedb import FakeDb
 
-STRING = {"String": []}
-COLUMN_TYPES = {c: STRING for c in ("text", "name", "city", "timezone", "source", "description", "status", "type",
-                                    "value", "place_name", "caption", "share_level")}
-COLUMN_TYPES |= {"obscurity_score": {"F64": []}, "roast_ok": {"Bool": []}, "is_direct": {"Bool": []}}
-
-
-class FakeDb:
-    """Answers the watcher's SQL from in-memory tables and records reducer calls."""
-
-    def __init__(self):
-        self.tables = {
-            "friend": [{"id": 1, "name": "Maya Chen", "city": "Austin", "timezone": "America/Chicago"},
-                       {"id": 2, "name": "Sam Lee", "city": "Seattle", "timezone": "America/Los_Angeles"}],
-            "membership": [{"friend_id": 1, "group_id": 7}, {"friend_id": 2, "group_id": 7}],
-            "checkin": [{"id": 10, "friend_id": 1, "text": "old news", "source": "app"}],
-            "goal": [{"id": 3, "friend_id": 2, "description": "Read 2 books", "status": "active"}],
-            "feed_item": [{"id": 50, "group_id": 7, "friend_id": 1, "text": "hey", "kind": "message"}],
-            "plan": [],
-            "friend_group": [{"id": 7, "is_direct": False}],
-            "stat": [{"id": 100, "friend_id": 1, "type": "steps", "value": '{"count": 4000}', "source": "seed"}],
-            "photo": [],
-            "consent": [
-                {"friend_id": 1, "source": "health", "share_level": "highlights"},
-                {"friend_id": 2, "source": "health", "share_level": "planning_only"},
-                {"friend_id": 1, "source": "screen_time", "share_level": "highlights"},
-                {"friend_id": 2, "source": "screen_time", "share_level": "highlights"},
-            ],
-            "friend_settings": [{"friend_id": 1, "roast_ok": False}, {"friend_id": 2, "roast_ok": True}],
-        }
-        self.calls: list[tuple[str, dict]] = []
-        self.reject: str | None = None
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/sql"):
-            return self.sql(request.content.decode())
-        reducer = request.url.path.rsplit("/", 1)[-1]
-        if self.reject:
-            return httpx.Response(530, text=self.reject)
-        self.calls.append((reducer, json.loads(request.content)))
-        return httpx.Response(200)
-
-    def sql(self, query: str) -> httpx.Response:
-        m = re.match(r"SELECT (.+?) FROM (\w+)(?: WHERE (.+))?$", query)
-        columns, table, where = m.group(1).split(", "), m.group(2), m.group(3)
-        rows = self.tables[table]
-        if where:
-            for cond in where.split(" AND "):
-                col, val = cond.split(" = ")
-                val = val.strip("'")
-                rows = [r for r in rows if str(r[col]) == val]
-        return httpx.Response(200, json=[{
-            "schema": {"elements": [{"name": {"some": c}, "algebraic_type": COLUMN_TYPES.get(c, {"U64": []})} for c in columns]},
-            "rows": [[r[c] for c in columns] for r in rows],
-        }])
+def world() -> FakeDb:
+    return FakeDb(**{
+        "friend": [{"id": 1, "name": "Maya Chen", "city": "Austin", "timezone": "America/Chicago", "is_cast": True},
+                   {"id": 2, "name": "Sam Lee", "city": "Seattle", "timezone": "America/Los_Angeles", "is_cast": True}],
+        "membership": [{"friend_id": 1, "group_id": 7}, {"friend_id": 2, "group_id": 7}],
+        "checkin": [{"id": 10, "friend_id": 1, "text": "old news", "source": "app"}],
+        "goal": [{"id": 3, "friend_id": 2, "description": "Read 2 books", "status": "active"}],
+        "feed_item": [{"id": 50, "group_id": 7, "friend_id": 1, "text": "hey", "kind": "message"}],
+        "plan": [],
+        "friend_group": [{"id": 7, "is_direct": False}],
+        "stat": [{"id": 100, "friend_id": 1, "type": "steps", "value": '{"count": 4000}', "source": "seed"}],
+        "photo": [],
+        "consent": [
+            {"friend_id": 1, "source": "health", "share_level": "highlights"},
+            {"friend_id": 2, "source": "health", "share_level": "planning_only"},
+            {"friend_id": 1, "source": "screen_time", "share_level": "highlights"},
+            {"friend_id": 2, "source": "screen_time", "share_level": "highlights"},
+        ],
+        "friend_settings": [{"friend_id": 1, "roast_ok": False}, {"friend_id": 2, "roast_ok": True}],
+    })
 
 
 class FakeLlm:
@@ -85,9 +48,8 @@ async def no_updates():
 
 
 def setup(reply={"share": True, "text": "Maya ran her first 10K 🎉 Anyone want to join her next one?"}):
-    db = FakeDb()
-    stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(db.handler)))
-    return db, Watcher(stdb, FakeLlm(reply))
+    db = world()
+    return db, Watcher(db.client(), FakeLlm(reply))
 
 
 async def test_first_poll_only_records_history():
@@ -105,9 +67,9 @@ async def test_checkin_becomes_highlight():
     assert w.llm.prompts == ['Maya checked in: "ran my first 10K 🎉"']
     (reducer, args), = db.calls
     assert reducer == "post_feed_item"
-    assert args["groupId"] == 7 and args["friendId"] == 1 and args["kind"] == "highlight"
+    assert args["group_id"] == 7 and args["friend_id"] == 1 and args["kind"] == "highlight"
     assert args["text"].startswith("Maya ran her first 10K")
-    assert len(args["localDate"]) == 10
+    assert len(args["local_date"]) == 10
 
 
 async def test_agent_can_decide_not_to_share():
@@ -153,8 +115,8 @@ async def test_catch_up_message_proposes_plan():
     db.tables["feed_item"].append({"id": 52, "group_id": 7, "friend_id": 1, "text": "lol", "kind": "message"})
     await w.tick(updates)
     (reducer, args), = db.calls
-    assert reducer == "propose_plan" and args["groupId"] == 7
-    option, = json.loads(args["options"])
+    assert reducer == "propose_plan" and args["group_id"] == 7
+    option, = args["options"]
     assert option["startsAt"] == start.isoformat()
     # Austin and Seattle are far apart, and the fake Claude has no ideas: a virtual fallback.
     assert option["label"].startswith("🎬 Watch party · ")
@@ -183,7 +145,7 @@ async def test_plan_ideas_use_the_chat_and_what_friends_shared():
     assert "Maya: ran a 10K" in prompt
     (_, args), = db.calls
     assert args["title"] == "Game night 🎮"
-    option, = json.loads(args["options"])
+    option, = args["options"]
     assert option["label"].startswith("🎮 Gartic Phone night · ")
     assert option["startsAt"] == start.isoformat()
 
@@ -215,13 +177,13 @@ async def test_posts_go_to_every_chat_the_friend_is_in():
     await w.tick(no_updates)
     db.tables["checkin"].append({"id": 11, "friend_id": 1, "text": "ran a 10K", "source": "app"})
     await w.tick(no_updates)
-    assert sorted(a["groupId"] for _, a in db.calls) == [3, 7]
+    assert sorted(a["group_id"] for _, a in db.calls) == [3, 7]
     # Only a 1:1: it still gets there.
     db.calls.clear()
     db.tables["membership"] = [m for m in db.tables["membership"] if m["group_id"] != 7]
     db.tables["checkin"].append({"id": 12, "friend_id": 1, "text": "another 10K", "source": "app"})
     await w.tick(no_updates)
-    assert [a["groupId"] for _, a in db.calls] == [3]
+    assert [a["group_id"] for _, a in db.calls] == [3]
 
 
 async def test_goal_that_arrives_already_done_is_not_news():
@@ -258,7 +220,7 @@ async def test_screen_time_comparisons_stay_in_group_chats():
     stat(db, 102, 1, "screen_time", {"daily_avg_hours": 2.1}, source="upload")
     await w.tick(no_updates)
     # Maya's praise and Sam's opted-in roast, both only in the group.
-    assert sorted((a["kind"], a["groupId"]) for _, a in db.calls) == [("highlight", 7), ("roast", 7)]
+    assert sorted((a["kind"], a["group_id"]) for _, a in db.calls) == [("highlight", 7), ("roast", 7)]
 
 
 async def test_new_chats_do_not_reset_the_watcher():
@@ -272,7 +234,7 @@ async def test_new_chats_do_not_reset_the_watcher():
 
 async def test_plan_in_a_one_to_one_uses_only_its_two_people():
     db, w = setup()
-    db.tables["friend"].append({"id": 4, "name": "Jordan Park", "city": "New York", "timezone": "America/New_York"})
+    db.tables["friend"].append({"id": 4, "name": "Jordan Park", "city": "New York", "timezone": "America/New_York", "is_cast": False})
     db.tables["friend_group"].append({"id": 3, "is_direct": True})
     db.tables["membership"] += [{"friend_id": 1, "group_id": 3}, {"friend_id": 2, "group_id": 3}]
     await w.tick(no_updates)
@@ -288,8 +250,8 @@ async def test_plan_in_a_one_to_one_uses_only_its_two_people():
     db.tables["feed_item"].append({"id": 51, "group_id": 3, "friend_id": 2, "text": "let's catch up this week", "kind": "message"})
     await w.tick(updates)
     (reducer, args), = db.calls
-    assert reducer == "propose_plan" and args["groupId"] == 3
-    options = json.loads(args["options"])
+    assert reducer == "propose_plan" and args["group_id"] == 3
+    options = args["options"]
     assert options[0]["startsAt"] == start.isoformat()
     assert all("Jordan" not in o.get("detail", "") for o in options)
 
@@ -307,7 +269,7 @@ async def test_workout_becomes_highlight_only_with_health_highlights():
     stat(db, 104, 1, "workout", {"kind": "run", "minutes": 20}, source="seed")  # seed is ignored
     await w.tick(no_updates)
     (reducer, args), = db.calls
-    assert args["friendId"] == 1 and args["kind"] == "highlight"
+    assert args["friend_id"] == 1 and args["kind"] == "highlight"
     assert args["text"] == "Maya got a workout in: run, 5.2 km, 31 min 💪"
 
 
@@ -329,13 +291,13 @@ async def test_screen_time_praises_lowest_and_roasts_highest_only_if_opted_in():
     stat(db, 102, 1, "screen_time", {"daily_avg_hours": 2.1}, source="upload")
     await w.tick(no_updates)
     (_, praise), = db.calls
-    assert praise["friendId"] == 1 and praise["kind"] == "highlight" and "least screen time" in praise["text"].lower()
+    assert praise["friend_id"] == 1 and praise["kind"] == "highlight" and "least screen time" in praise["text"].lower()
 
     db.calls.clear()
     stat(db, 103, 2, "screen_time", {"daily_avg_hours": 7.0}, source="upload")  # Sam opted into roasts
     await w.tick(no_updates)
     (_, roast), = db.calls
-    assert roast["friendId"] == 2 and roast["kind"] == "roast"
+    assert roast["friend_id"] == 2 and roast["kind"] == "roast"
 
     db.calls.clear()
     db.tables["friend_settings"][1]["roast_ok"] = False

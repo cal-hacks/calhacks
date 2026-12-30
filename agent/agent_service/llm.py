@@ -22,8 +22,12 @@ FALLBACK = dict(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
 
 
 class Llm:
-    def __init__(self, api_key: str):
-        self._client = anthropic.AsyncAnthropic(api_key=api_key) if api_key else None
+    def __init__(self, api_key: str, *, login: bool = False):
+        """`login` uses this computer's `ant auth login` when there's no key."""
+        if api_key:
+            self._client = anthropic.AsyncAnthropic(api_key=api_key)
+        else:
+            self._client = anthropic.AsyncAnthropic() if login else None
         # The web searches Claude ran in the last search_json call, for the Agent Network screen.
         self.last_queries: list[str] = []
 

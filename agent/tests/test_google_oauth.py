@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from agent_service import google_oauth
 from agent_service.google_calendar import FREEBUSY_URL, TOKEN_URL, GoogleToken, OAuthClient, TokenStore, sync_friend
-from tests.test_google_calendar import MAYA_TOKEN, NOW, FakeDb
+from tests.test_google_calendar import MAYA_TOKEN, NOW, CalendarDb
 
 AUTH = {"Authorization": f"Bearer {MAYA_TOKEN}"}
 OAUTH = OAuthClient("client-123.apps.googleusercontent.com", "secret-xyz")
@@ -50,8 +50,8 @@ class FakeGoogle:
 def api(tmp_path):
     from agent_service.main import app
 
-    db, google = FakeDb(), FakeGoogle()
-    app.state.stdb = db.client()
+    db, google = CalendarDb(), FakeGoogle()
+    app.state.db = db.client()
     app.state.google = google.client()
     app.state.tokens = TokenStore(tmp_path / "tokens.json")
     app.state.google_oauth = OAUTH
@@ -60,7 +60,7 @@ def api(tmp_path):
         app.state.public_url = "https://agent.example.com"
         app.state.web_origins = ["*"]
         yield client, db, google, app
-    for attr in ("stdb", "google", "tokens", "google_oauth"):
+    for attr in ("db", "google", "tokens", "google_oauth"):
         delattr(app.state, attr)
 
 
@@ -131,7 +131,7 @@ def test_callback_when_person_cancels(api):
 
 
 async def test_expired_access_token_is_renewed_with_refresh_token(tmp_path):
-    db, google = FakeDb(), FakeGoogle()
+    db, google = CalendarDb(), FakeGoogle()
     store = TokenStore(tmp_path / "t.json")
     store.put(1, GoogleToken("ya29.old", NOW - timedelta(minutes=5), refresh_token="1//refresh"))
     status = await sync_friend(db.client(), google.client(), store, 1, now=NOW, oauth=OAUTH)
@@ -144,7 +144,7 @@ async def test_expired_access_token_is_renewed_with_refresh_token(tmp_path):
 
 
 async def test_refused_refresh_drops_the_token(tmp_path):
-    db, google = FakeDb(), FakeGoogle(refresh_ok=False)
+    db, google = CalendarDb(), FakeGoogle(refresh_ok=False)
     store = TokenStore(tmp_path / "t.json")
     store.put(1, GoogleToken("ya29.old", NOW - timedelta(minutes=5), refresh_token="1//revoked"))
     assert await sync_friend(db.client(), google.client(), store, 1, now=NOW, oauth=OAUTH) == "expired"

@@ -1,19 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DbConnection } from "../module_bindings";
+import { currentUser } from "../lib/api";
 import { useDB } from "../lib/db";
-import { savedToken } from "../lib/live";
-import type { AgentEvent, Person } from "../module_bindings/types";
+import { agentEvents, connectAs, onAgentActivity, useLive } from "../lib/live";
+import type { AgentEvent, Person } from "../lib/rows";
 import "../agent-network.css";
 
 // A standalone, projector-friendly view of the agents talking to each other.
-// It opens its own SpacetimeDB connection as the signed-in person, reads the
-// agent activity they're allowed to see (their chats and their own agent), and
-// animates every event that arrives after the page loads. History shows in the
-// feed only.
+// It reads the agent activity the signed-in person is allowed to see (their
+// chats and their own agent), and animates every event that arrives after the
+// page loads. History shows in the feed only.
 
-const URI = import.meta.env.VITE_SPACETIMEDB_URI || `ws://${location.hostname}:3000`;
-const DB_NAME = import.meta.env.VITE_SPACETIMEDB_DB || "calhacks";
-const COORD = 0n;
+const COORD = 0;
 const MAX_PEOPLE = 8;
 const FEED_LIMIT = 80;
 const PACKET_MS = 950;
@@ -35,21 +32,21 @@ const KINDS: Record<string, KindInfo> = {
 const kindInfo = (k: string): KindInfo => KINDS[k] ?? { icon: "•", color: "#FFE08A", label: k };
 
 interface Ev {
-  id: bigint;
+  id: number;
   kind: string;
-  actor: bigint;
-  target: bigint;
+  actor: number;
+  target: number;
   text: string;
   detail: string;
   at: number;
   fresh: boolean;
 }
-interface Packet { key: string; from: bigint; to: bigint; color: string; start: number }
-interface Ripple { key: string; node: bigint; color: string; start: number }
-interface Glow { node: bigint; color: string; from: number; until: number }
-interface EdgeGlow { node: bigint; color: string; from: number; until: number }
+interface Packet { key: string; from: number; to: number; color: string; start: number }
+interface Ripple { key: string; node: number; color: string; start: number }
+interface Glow { node: number; color: string; from: number; until: number }
+interface EdgeGlow { node: number; color: string; from: number; until: number }
 
-type Status = "connecting" | "live" | "offline" | "unlinked";
+type Status = "connecting" | "live" | "offline";
 
 const toEv = (r: AgentEvent, fresh: boolean): Ev => ({
   id: r.id,
@@ -58,7 +55,7 @@ const toEv = (r: AgentEvent, fresh: boolean): Ev => ({
   target: r.targetFriendId,
   text: r.text,
   detail: r.detail,
-  at: r.createdAt.toDate().getTime(),
+  at: r.createdAt.getTime(),
   fresh,
 });
 const byIdDesc = (a: Ev, b: Ev) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -102,9 +99,10 @@ export function AgentNetworkPage() {
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
 
-  const userId = useDB().session.userId;
-  const [status, setStatus] = useState<Status>("connecting");
-  const [friends, setFriends] = useState<Map<bigint, Person>>(new Map());
+  const me = currentUser(useDB());
+  const live = useLive();
+  const status: Status = live.status === "ready" ? "live" : live.status === "error" ? "offline" : "connecting";
+  const friends = useMemo(() => new Map<number, Person>(live.friends.map((f) => [f.id, f])), [live.friends]);
   const [events, setEvents] = useState<Ev[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [, setFrame] = useState(0);
@@ -112,92 +110,52 @@ export function AgentNetworkPage() {
   const pending = useRef<Ev[]>([]);
   const anim = useRef({ packets: [] as Packet[], ripples: [] as Ripple[], glows: [] as Glow[], edges: [] as EdgeGlow[] });
   const rafRef = useRef<number | null>(null);
-  const visibleRef = useRef<bigint[]>([]);
+  const visibleRef = useRef<number[]>([]);
 
   // ---------- connection ----------
+  // This page sits outside the main layout, which normally connects.
   useEffect(() => {
-    let conn: DbConnection | null = null;
-    let stopped = false;
-    let retry: number | undefined;
+    if (me) connectAs(me);
+  }, [me]);
 
-    const connect = () => {
-      const token = userId ? savedToken(userId) : undefined;
-      // Never connect anonymously: that would make a new, empty identity.
-      if (!token) {
-        setStatus("unlinked");
-        retry = window.setTimeout(connect, 2500);
+  useEffect(() => {
+    if (status !== "live") return;
+    let stopped = false;
+    let busy = false;
+    let again = false;
+    let seen: number | null = null; // newest event read so far; null before history is in
+    const read = async () => {
+      if (busy) {
+        again = true;
         return;
       }
-      setStatus("connecting");
-      let applied = false;
-      let seenMax = -1n;
-      const c = DbConnection.builder()
-        .withUri(URI)
-        .withDatabaseName(DB_NAME)
-        .withToken(token)
-        .onConnect((c) => {
-          const refreshFriends = () => setFriends(new Map([...c.db.people.iter()].map((f) => [f.id, f])));
-          c.db.people.onInsert(refreshFriends);
-          c.db.people.onDelete(refreshFriends);
-          c.db.people.onUpdate?.(refreshFriends);
-          c.db.myAgentEvents.onInsert((ctx, row) => {
-            // Rows delivered by the subscription itself are history: they go
-            // straight into the feed, unanimated, so a reload doesn't replay a
-            // storm of pulses. Only rows inserted afterwards are live.
-            if (ctx.event.tag === "SubscribeApplied" || !applied || row.id <= seenMax) {
-              const ev = toEv(row, false);
-              setEvents((evs) => (evs.some((e) => e.id === ev.id) ? evs : [...evs, ev].sort(byIdDesc).slice(0, 300)));
-            } else if (!pending.current.some((e) => e.id === row.id)) {
-              pending.current.push(toEv(row, true));
-            }
-          });
-          c.db.myAgentEvents.onDelete((ctx, row) => {
-            if (ctx.event.tag === "SubscribeApplied") return; // reconnect replay
-
-            pending.current = pending.current.filter((e) => e.id !== row.id);
-            setEvents((evs) => evs.filter((e) => e.id !== row.id));
-          });
-          c.subscriptionBuilder()
-            .onApplied(() => {
-              const rows = [...c.db.myAgentEvents.iter()];
-              for (const r of rows) if (r.id > seenMax) seenMax = r.id;
-              applied = true;
-              refreshFriends();
-              setEvents((evs) => {
-                const fresh = evs.filter((e) => e.fresh && !rows.some((r) => r.id === e.id));
-                return [...fresh, ...rows.map((r) => toEv(r, false))].sort(byIdDesc).slice(0, 300);
-              });
-              setStatus("live");
-            })
-            .onError(() => setStatus("offline"))
-            .subscribe(["SELECT * FROM my_agent_events", "SELECT * FROM people"]);
-        })
-        .onConnectError(() => scheduleRetry())
-        .onDisconnect(() => scheduleRetry())
-        .build();
-      conn = c;
+      busy = true;
+      try {
+        do {
+          again = false;
+          const rows = await agentEvents(seen ?? 0);
+          if (stopped) return;
+          // The first read is history: it goes straight into the feed,
+          // unanimated, so a reload doesn't replay a storm of pulses.
+          if (seen === null) setEvents(rows.map((r) => toEv(r, false)).sort(byIdDesc));
+          else pending.current.push(...rows.map((r) => toEv(r, true)));
+          seen = rows.reduce((m, r) => Math.max(m, r.id), seen ?? 0);
+        } while (again);
+      } catch (e) {
+        console.warn("Waggle agent activity:", e);
+      } finally {
+        busy = false;
+      }
     };
-    const scheduleRetry = () => {
-      if (stopped) return;
-      setStatus("offline");
-      window.clearTimeout(retry);
-      retry = window.setTimeout(() => {
-        if (!stopped) connect();
-      }, 2500);
-    };
-
-    connect();
+    const off = onAgentActivity(() => void read());
+    void read();
     return () => {
       stopped = true;
-      window.clearTimeout(retry);
-      const old = conn;
-      conn = null;
-      old?.disconnect();
+      off();
       pending.current = [];
       setEvents([]);
-      setFriends(new Map());
     };
-  }, [userId]);
+  }, [status, me?.id]);
 
   // ---------- animation loop ----------
   const kick = () => {
@@ -227,9 +185,9 @@ export function AgentNetworkPage() {
     const { color } = kindInfo(e.kind);
     const a = anim.current;
     const rm = reducedRef.current;
-    const glow = (node: bigint, delay = 0) => a.glows.push({ node, color, from: t + (rm ? 0 : delay), until: t + (rm ? 0 : delay) + GLOW_MS });
-    const ripple = (node: bigint) => { if (!rm) a.ripples.push({ key: `${e.id}-r-${node}`, node, color, start: t }); };
-    const send = (from: bigint, to: bigint) => {
+    const glow = (node: number, delay = 0) => a.glows.push({ node, color, from: t + (rm ? 0 : delay), until: t + (rm ? 0 : delay) + GLOW_MS });
+    const ripple = (node: number) => { if (!rm) a.ripples.push({ key: `${e.id}-r-${node}`, node, color, start: t }); };
+    const send = (from: number, to: number) => {
       if (from === to) return;
       if (!rm) a.packets.push({ key: `${e.id}-${from}-${to}`, from, to, color, start: t });
       const spoke = from === COORD ? to : to === COORD ? from : null;
@@ -283,8 +241,8 @@ export function AgentNetworkPage() {
 
   // ---------- who's on the graph ----------
   const visibleKey = useMemo(() => {
-    const want: bigint[] = [];
-    const add = (id: bigint) => {
+    const want: number[] = [];
+    const add = (id: number) => {
       if (id !== COORD && !want.includes(id) && want.length < MAX_PEOPLE) want.push(id);
     };
     for (const e of events) {
@@ -302,7 +260,7 @@ export function AgentNetworkPage() {
   }, [events, friends]);
 
   const people = useMemo(() => {
-    const want = visibleKey ? visibleKey.split(",").map((s) => BigInt(s)) : [];
+    const want = visibleKey ? visibleKey.split(",").map(Number) : [];
     // Sticky order: people keep their place; newcomers take the end.
     const kept = visibleRef.current.filter((id) => want.includes(id));
     const added = want.filter((id) => !kept.includes(id));
@@ -339,7 +297,7 @@ export function AgentNetworkPage() {
   const rx = Math.max(coordR + personR + 40, w / 2 - personR - 60 * s);
   const ry = Math.max(coordR + personR, (bottom - top) / 2);
 
-  const pos = new Map<bigint, { x: number; y: number }>();
+  const pos = new Map<number, { x: number; y: number }>();
   pos.set(COORD, { x: cx, y: cy });
   people.forEach((id, i) => {
     const n = Math.max(1, people.length);
@@ -351,16 +309,16 @@ export function AgentNetworkPage() {
 
   const tNow = performance.now();
   const a = anim.current;
-  const glowOf = (id: bigint) => {
+  const glowOf = (id: number) => {
     const g = a.glows.filter((g) => g.node === id && tNow >= g.from).pop();
     return g?.color;
   };
-  const edgeOf = (id: bigint) => a.edges.filter((g) => g.node === id && tNow >= g.from).pop()?.color;
+  const edgeOf = (id: number) => a.edges.filter((g) => g.node === id && tNow >= g.from).pop()?.color;
 
   // ---------- derived ----------
   // People act for themselves on trigger/vote/react/say; otherwise it's their agent.
   const HUMAN_KINDS = new Set(["trigger", "vote", "react", "say"]);
-  const nameOf = (id: bigint, kind: string) =>
+  const nameOf = (id: number, kind: string) =>
     id === COORD ? "Coordinator" : HUMAN_KINDS.has(kind) ? firstName(friends.get(id)) : `${firstName(friends.get(id))}’s agent`;
   const keptPrivate = events.filter((e) => isPrivate(e.detail)).length;
   const feed = events.slice(0, FEED_LIMIT);
@@ -383,7 +341,7 @@ export function AgentNetworkPage() {
         <div className="an-stats">
           <span className={`an-status is-${status}`}>
             <i aria-hidden />
-            {status === "live" ? "LIVE" : status === "connecting" ? "Connecting…" : status === "unlinked" ? "Not connected" : "Offline · retrying"}
+            {status === "live" ? "LIVE" : status === "connecting" ? "Connecting…" : "Offline · retrying"}
           </span>
           <span className="an-stat an-stat-lock" title="Details agents kept to themselves">
             🔒 <b>{keptPrivate}</b> kept private
@@ -447,7 +405,7 @@ export function AgentNetworkPage() {
               const g = glowOf(id);
               return (
                 <g key={`n-${id}`} className="an-node-pos" style={{ transform: `translate(${p.x}px, ${p.y}px)` }}>
-                  <g className={`an-node${g ? " is-active" : ""}${empty ? " is-idle" : ""}`} style={{ ["--glow" as string]: g ?? "#F5C518", animationDelay: empty ? `0s, ${(Number(id % 7n) * 0.37).toFixed(2)}s` : undefined }}>
+                  <g className={`an-node${g ? " is-active" : ""}${empty ? " is-idle" : ""}`} style={{ ["--glow" as string]: g ?? "#F5C518", animationDelay: empty ? `0s, ${((id % 7) * 0.37).toFixed(2)}s` : undefined }}>
                     <polygon points={hexPoints(personR)} className="an-hex" strokeWidth={3 * s} filter={g ? "url(#an-glow)" : undefined} />
                     <text className="an-emoji" fontSize={34 * s} dy={12 * s} textAnchor="middle">{f?.avatar || "🙂"}</text>
                     <text className="an-name" fontSize={Math.max(17, 25 * s)} y={personR + 26 * s} textAnchor="middle">{firstName(f)}</text>
@@ -504,7 +462,6 @@ export function AgentNetworkPage() {
             </div>
           )}
           {status === "offline" && <div className="an-waiting an-waiting-off" style={{ top: cy + coordR + 52 * s }}>Can’t reach the server. Retrying…</div>}
-          {status === "unlinked" && <div className="an-waiting an-waiting-off" style={{ top: cy + coordR + 52 * s }}>Open your Chats once to connect, then come back.</div>}
 
           <ul className="an-legend" aria-label="Legend">
             {(["trigger", "request", "reply", "think", "search", "post", "vote"] as const).map((k) => (

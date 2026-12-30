@@ -9,38 +9,16 @@ from fastapi.testclient import TestClient
 from agent_service import canvas
 from agent_service.auth import hash_token
 from agent_service.canvas import CanvasLogin, CanvasStore, clean_base_url
-from agent_service.stdb import StdbClient
+from tests.fakedb import FakeDb
 
 TOKEN = "maya-ingest-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 100).decode()
 
 
-class FakeDb:
+class IngestDb(FakeDb):
     def __init__(self):
-        self.calls: list[tuple[str, dict]] = []
-        self.reject: str | None = None
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/sql"):
-            q = request.content.decode()
-            if "FROM ingest_token" in q:
-                rows = [[1]] if hash_token(TOKEN) in q else []
-                return self.result([("friend_id", {"U64": []})], rows)
-            if "FROM friend" in q:
-                return self.result([("name", {"String": []})], [["Maya Chen"]])
-            return httpx.Response(400, text=q)
-        if self.reject:
-            return httpx.Response(530, text=self.reject)
-        self.calls.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
-        return httpx.Response(200)
-
-    @staticmethod
-    def result(columns, rows):
-        return httpx.Response(200, json=[{
-            "schema": {"elements": [{"name": {"some": c}, "algebraic_type": t} for c, t in columns]},
-            "rows": rows,
-        }])
+        super().__init__(ingest_token=[{"friend_id": 1, "token_hash": hash_token(TOKEN)}], friend=[{"id": 1, "name": "Maya Chen"}])
 
     def stats(self):
         return [(a["type"], json.loads(a["value"]), a["source"]) for r, a in self.calls if r == "add_stat"]
@@ -77,14 +55,14 @@ class FakeWeb:
 def api(tmp_path):
     from agent_service.main import app
 
-    db, web = FakeDb(), FakeWeb()
-    app.state.stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(db.handler)))
+    db, web = IngestDb(), FakeWeb()
+    app.state.db = db.client()
     app.state.google = httpx.AsyncClient(transport=httpx.MockTransport(web.handler))
     app.state.canvas = CanvasStore(tmp_path / "canvas.json")
     app.state.llm = FakeLlm(None)
     with TestClient(app) as client:
         yield client, db, web, app
-    for attr in ("stdb", "google", "canvas", "llm"):
+    for attr in ("db", "google", "canvas", "llm"):
         delattr(app.state, attr)
 
 
@@ -179,7 +157,7 @@ def test_photo_without_gps_needs_a_place(api):
     assert client.post("/ingest/photo", headers=AUTH, json={}).status_code == 422
     r = client.post("/ingest/photo", headers=AUTH, json={"place_name": "Corn maze in Snohomish"})
     assert r.status_code == 200 and r.json()["caption"] == "Maya at Corn maze in Snohomish"
-    assert db.calls[0][1]["placeName"] == "Corn maze in Snohomish"
+    assert db.calls[0][1]["place_name"] == "Corn maze in Snohomish"
 
 
 def test_photo_consent_off_is_403(api):

@@ -12,11 +12,9 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
-      - key: SPACETIMEDB_URI
-        value: https://maincloud.spacetimedb.com
-      - key: SPACETIMEDB_DB_NAME
+      - key: SUPABASE_URL
         sync: false
-      - key: SPACETIMEDB_TOKEN
+      - key: SUPABASE_SECRET_KEY
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false

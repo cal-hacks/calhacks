@@ -1,7 +1,7 @@
 """Goal-coach tool definitions.
 
 These tools are *executed on the user's device* (that's where goals live until
-the SpacetimeDB backend lands), so the server only declares them; the app runs
+they move to the database), so the server only declares them; the app runs
 each tool_use block and sends the tool_result back on the next request.
 Keep names and fields in sync with mobile/src/lib/agent.ts.
 """

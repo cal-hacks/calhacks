@@ -6,19 +6,18 @@ from agent_service.google_calendar import GoogleToken, TokenStore
 from agent_service.persist import Mirror
 
 
-class FakeStdb:
+class FakeSecrets:
     """The secret table and put_secret, in memory."""
 
     def __init__(self):
         self.secrets: dict[str, str] = {}
         self.writes = 0
 
-    async def sql(self, query: str):
-        key = query.split("'")[1]
+    async def select(self, table: str, columns: str, *, key: str):
         return [{"value": self.secrets[key]}] if key in self.secrets else []
 
-    async def call(self, reducer: str, **args):
-        assert reducer == "put_secret"
+    async def call(self, action: str, **args):
+        assert action == "put_secret"
         self.secrets[args["key"]] = args["value"]
         self.writes += 1
 
@@ -27,7 +26,7 @@ NOW = datetime(2026, 10, 25, 18, tzinfo=UTC)
 
 
 async def test_google_logins_survive_a_wiped_disk(tmp_path):
-    db = FakeStdb()
+    db = FakeSecrets()
     store = TokenStore(tmp_path / "a" / "tokens.json")
     mirror = Mirror(db, "google_tokens")
     await store.attach(mirror)
@@ -41,7 +40,7 @@ async def test_google_logins_survive_a_wiped_disk(tmp_path):
 
 
 async def test_canvas_logins_survive_a_wiped_disk(tmp_path):
-    db = FakeStdb()
+    db = FakeSecrets()
     store = CanvasStore(tmp_path / "a" / "canvas.json")
     mirror = Mirror(db, "canvas_logins")
     await store.attach(mirror)
@@ -53,7 +52,7 @@ async def test_canvas_logins_survive_a_wiped_disk(tmp_path):
 
 
 async def test_a_burst_of_saves_ends_with_the_newest(tmp_path):
-    db = FakeStdb()
+    db = FakeSecrets()
     store = TokenStore(tmp_path / "tokens.json")
     mirror = Mirror(db, "google_tokens")
     await store.attach(mirror)
@@ -66,7 +65,7 @@ async def test_a_burst_of_saves_ends_with_the_newest(tmp_path):
 
 
 async def test_a_local_file_wins_over_the_database(tmp_path):
-    db = FakeStdb()
+    db = FakeSecrets()
     db.secrets["google_tokens"] = json.dumps({"99": {"access_token": "old", "expires_at": NOW.isoformat()}})
     path = tmp_path / "tokens.json"
     TokenStore(path).put(5, GoogleToken("local", NOW))

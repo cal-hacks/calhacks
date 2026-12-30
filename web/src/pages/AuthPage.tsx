@@ -1,53 +1,15 @@
-import { useCallback, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ApiError, logIn, signInWithGoogle, signUp, type GoogleProfile } from "../lib/api";
+import { useState } from "react";
+import { signInWithEmail } from "../lib/api";
 import { APP_NAME } from "../lib/meta";
-import { DEMO_PASSWORD, DEMO_USERNAME } from "../lib/seed";
+import { EMAIL_LOGIN } from "../lib/supabase";
 import { GoogleButton } from "../components/GoogleButton";
 import { BeeLogo, HexBackground } from "../components/ui";
 import { CalendarIcon, PeopleIcon, TargetIcon } from "../components/icons";
 
-type Mode = "signup" | "login";
+// Signing in changes the session, and the route guards in App.tsx take it from
+// there: /welcome for new accounts, the app for everyone else.
 
 export function AuthPage() {
-  const navigate = useNavigate();
-  const [mode, setMode] = useState<Mode>("signup");
-  const [displayName, setDisplayName] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  const onGoogle = useCallback(
-    (profile: GoogleProfile) => {
-      const { isNew } = signInWithGoogle(profile);
-      navigate(isNew ? "/welcome" : "/", { replace: true });
-    },
-    [navigate],
-  );
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      if (mode === "signup") {
-        if (password !== confirm) throw new ApiError("Passwords don't match.");
-        signUp({ username, password, displayName });
-        navigate("/welcome", { replace: true });
-      } else {
-        logIn(username, password);
-        navigate("/", { replace: true });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
-    }
-  };
-
-  const switchMode = (m: Mode) => {
-    setMode(m);
-    setError(null);
-  };
-
   return (
     <div className="auth">
       <section className="auth-hero">
@@ -70,69 +32,57 @@ export function AuthPage() {
       </section>
 
       <section className="auth-card card">
-        <div className="segmented segmented-full" role="tablist" aria-label="Account">
-          <button type="button" role="tab" aria-selected={mode === "signup"} className={mode === "signup" ? "is-active" : ""} onClick={() => switchMode("signup")}>
-            Sign up
-          </button>
-          <button type="button" role="tab" aria-selected={mode === "login"} className={mode === "login" ? "is-active" : ""} onClick={() => switchMode("login")}>
-            Log in
-          </button>
-        </div>
-
-        <GoogleButton onProfile={onGoogle} text={mode === "signup" ? "signup" : "signin"} />
-
-        <div className="divider"><span>or with a username</span></div>
-
-        <form className="stack" onSubmit={submit} noValidate>
-          {mode === "signup" && (
-            <label className="field">
-              <span>Your name</span>
-              <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoComplete="name" placeholder="Riley Chen" />
-            </label>
-          )}
-          <label className="field">
-            <span>Username</span>
-            <input
-              className="input"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder="riley.c"
-              required
-            />
-          </label>
-          <label className="field">
-            <span>Password</span>
-            <input
-              className="input"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={mode === "signup" ? "new-password" : "current-password"}
-              placeholder={mode === "signup" ? "At least 8 characters" : ""}
-              required
-            />
-          </label>
-          {mode === "signup" && (
-            <label className="field">
-              <span>Confirm password</span>
-              <input className="input" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required />
-            </label>
-          )}
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="btn btn-primary btn-block" type="submit">
-            {mode === "signup" ? "Create account" : "Log in"}
-          </button>
-        </form>
-
-        {mode === "login" && (
-          <p className="muted small center">
-            Exploring? Log in as <code>{DEMO_USERNAME}</code> / <code>{DEMO_PASSWORD}</code> to see a filled-in account.
-          </p>
-        )}
+        <h2 className="card-title">Sign up or log in</h2>
+        <GoogleButton />
+        <p className="muted small center">We use your Google name and email to make your account. Calendar access is separate, and up to you.</p>
+        {EMAIL_LOGIN && <EmailForm />}
       </section>
     </div>
+  );
+}
+
+/** Email and password, for development and tests only. */
+function EmailForm() {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const go = async (mode: "signup" | "login") => {
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithEmail(mode, email.trim(), password, name.trim());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="divider"><span>development only</span></div>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); void go("login"); }} noValidate>
+        <label className="field">
+          <span>Email</span>
+          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="riley@example.com" />
+        </label>
+        <label className="field">
+          <span>Password</span>
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+        </label>
+        <label className="field">
+          <span>Your name (new accounts)</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" placeholder="Riley Chen" />
+        </label>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="row-actions">
+          <button className="btn btn-primary" type="submit" disabled={busy}>Log in</button>
+          <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => void go("signup")}>Create account</button>
+        </div>
+      </form>
+    </>
   );
 }

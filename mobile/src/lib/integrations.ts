@@ -5,7 +5,7 @@ import * as Contacts from "expo-contacts";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
-import type { AppleProfile, ContactEntry, GoogleProfile } from "./api";
+import type { ContactEntry } from "./api";
 import type { CalendarProvider } from "./types";
 
 // Native glue for sign-in, device permissions, contacts and calendars.
@@ -26,14 +26,14 @@ function googleLib(): GoogleLib {
   return google;
 }
 
-/** Native Google sign-in. Returns null if the user cancels. */
-export async function googleSignIn(): Promise<GoogleProfile | null> {
+/** Native Google sign-in: an ID token for Supabase, or null if the user cancels. */
+export async function googleSignIn(): Promise<string | null> {
   const { GoogleSignin, isSuccessResponse } = googleLib();
   await GoogleSignin.hasPlayServices();
   const res = await GoogleSignin.signIn();
   if (!isSuccessResponse(res)) return null;
-  const u = res.data.user;
-  return { sub: u.id, email: u.email, name: u.name ?? u.email, picture: u.photo ?? undefined };
+  if (!res.data.idToken) throw new Error("Google didn't return a sign-in token. Is EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID set?");
+  return res.data.idToken;
 }
 
 export function appleSignInAvailable(): Promise<boolean> {
@@ -41,13 +41,14 @@ export function appleSignInAvailable(): Promise<boolean> {
 }
 
 /** Native Sign in with Apple. Returns null if the user cancels. */
-export async function appleSignIn(): Promise<AppleProfile | null> {
+export async function appleSignIn(): Promise<{ idToken: string; name: string | null } | null> {
   try {
     const cred = await AppleAuthentication.signInAsync({
       requestedScopes: [AppleAuthentication.AppleAuthenticationScope.FULL_NAME, AppleAuthentication.AppleAuthenticationScope.EMAIL],
     });
     const name = [cred.fullName?.givenName, cred.fullName?.familyName].filter(Boolean).join(" ");
-    return { user: cred.user, email: cred.email, name: name || null };
+    if (!cred.identityToken) throw new Error("Apple didn't return a sign-in token.");
+    return { idToken: cred.identityToken, name: name || null };
   } catch (e) {
     if ((e as { code?: string }).code === "ERR_REQUEST_CANCELED") return null;
     throw e;

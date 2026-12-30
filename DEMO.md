@@ -1,5 +1,7 @@
 # Waggle demo script (Cal Hacks · social connection track)
 
+> **This is the hackathon demo**, on the SpacetimeDB version of Waggle (`main` before the move to Supabase). The logins and reset steps below don't work on this version.
+
 **The pitch in one line:** after graduation, friend group chats die. Waggle gives each friend an agent that notices wins worth sharing and coordinates plans, and it only ever shares what you allow.
 
 Everything in the demo happens live. The seed only sets the scene: a group chat that died after graduation.

@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { resetDB, useDB } from "../lib/db";
-import { ApiError, changePassword, currentUser, deleteAccount, logOut, updateProfile } from "../lib/api";
+import { useDB } from "../lib/db";
+import { currentUser, deleteAccount, logOut, updateProfile } from "../lib/api";
 import { resizeImage } from "../lib/integrations";
 import { TIMEZONES } from "../lib/meta";
 import type { User } from "../lib/types";
@@ -158,21 +157,18 @@ function ProfileSection({ me }: { me: User }) {
 }
 
 function AccountSection({ me }: { me: User }) {
-  const navigate = useNavigate();
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const hasPassword = me.authProvider === "password" || !!me.passwordHash;
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const onChangePassword = (e: React.FormEvent) => {
-    e.preventDefault();
+  const onDelete = async () => {
+    if (!confirm("Delete your account, goals, friendships and messages? This can't be undone.")) return;
+    setDeleting(true);
+    setError(null);
     try {
-      changePassword(current, next);
-      setCurrent("");
-      setNext("");
-      setMsg({ ok: true, text: hasPassword ? "Password updated." : "Password set. You can now log in with your username too." });
-    } catch (err) {
-      setMsg({ ok: false, text: err instanceof ApiError ? err.message : "Couldn't update password." });
+      await deleteAccount();
+    } catch (e) {
+      setError(`Your account wasn't deleted: ${e instanceof Error ? e.message : String(e)}`);
+      setDeleting(false);
     }
   };
 
@@ -181,49 +177,14 @@ function AccountSection({ me }: { me: User }) {
       <h2 className="card-title">Account</h2>
       <p className="muted small">
         Signed in as <strong>@{me.username}</strong>
-        {me.authProvider === "google" ? ` with Google (${me.email})` : " with a password"}.
+        {me.authProvider === "google" ? ` with Google (${me.email})` : me.email ? ` (${me.email})` : ""}.
       </p>
-
-      <form className="stack" onSubmit={onChangePassword}>
-        <h3 className="small-head">{hasPassword ? "Change password" : "Set a password"}</h3>
-        <div className="grid-2">
-          {me.authProvider === "password" && (
-            <input className="input" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
-          )}
-          <input className="input" type="password" placeholder="New password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
-        </div>
-        {msg && <p className={msg.ok ? "muted small" : "form-error small"} role="status">{msg.text}</p>}
-        <button className="btn btn-secondary btn-sm self-start" type="submit" disabled={!next}>Update password</button>
-      </form>
-
+      {error && <p className="form-error" role="alert">{error}</p>}
       <div className="row-actions wrap spread">
-        <button type="button" className="btn btn-secondary" onClick={() => { logOut(); navigate("/auth"); }}>Log out</button>
-        <div className="row-actions wrap">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => {
-              if (confirm("Reset all local demo data? Every account on this device is removed.")) {
-                resetDB();
-                navigate("/auth");
-              }
-            }}
-          >
-            Reset demo data
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => {
-              if (confirm("Delete your account, goals and connections? This can't be undone.")) {
-                deleteAccount();
-                navigate("/auth");
-              }
-            }}
-          >
-            Delete account
-          </button>
-        </div>
+        <button type="button" className="btn btn-secondary" onClick={() => void logOut()}>Log out</button>
+        <button type="button" className="btn btn-danger btn-sm" onClick={onDelete} disabled={deleting}>
+          {deleting ? "Deleting…" : "Delete account"}
+        </button>
       </div>
     </section>
   );

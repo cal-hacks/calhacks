@@ -1,4 +1,4 @@
-import type { ContactEntry, GoogleProfile } from "./api";
+import type { ContactEntry } from "./api";
 import { AgentError, agentPost } from "./agentApi";
 
 // Browser-side glue for third-party sign-in, device permissions and contacts.
@@ -32,22 +32,8 @@ export function loadGoogleIdentity(): Promise<void> {
   return gsiPromise;
 }
 
-/** Decode the (already Google-verified in production, server-side) ID token payload. */
-export function decodeGoogleCredential(credential: string): GoogleProfile {
-  const payload = credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-  const json = decodeURIComponent(
-    atob(payload)
-      .split("")
-      .map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"))
-      .join(""),
-  );
-  const p = JSON.parse(json);
-  return { sub: p.sub, email: p.email, name: p.name ?? p.email, picture: p.picture };
-}
-
 export type CalendarConnectResult = { status: "connected"; account: string } | { status: "redirecting" } | { status: "cancelled" };
 
-const SIGN_IN_SCOPES = "openid email profile https://www.googleapis.com/auth/calendar.freebusy";
 const CALENDAR_TOKEN_KEY = "waggle.calendarToken";
 
 /** Ask Google for a token. Resolves null if the person closes the consent screen. */
@@ -100,23 +86,6 @@ export async function flushCalendarToken() {
     // Not in the hive yet, or the service is down: try again on the next flush.
     console.warn("Waggle calendar sync:", e instanceof Error ? e.message : e);
   }
-}
-
-/**
- * Continue with Google: one consent screen that signs in and grants Calendar
- * free/busy. Needs VITE_GOOGLE_CLIENT_ID; returns null if cancelled.
- */
-export async function signInWithGoogleAndCalendar(): Promise<GoogleProfile | null> {
-  await loadGoogleIdentity();
-  const token = await requestGoogleToken(SIGN_IN_SCOPES);
-  if (!token) return null;
-  const r = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-    headers: { Authorization: `Bearer ${token.access_token}` },
-  });
-  if (!r.ok) throw new Error("Google didn't share your profile. Try again.");
-  const p = await r.json();
-  queueCalendarToken(token.access_token, token.expires_in);
-  return { sub: p.sub, email: p.email, name: p.name ?? p.email, picture: p.picture };
 }
 
 /**

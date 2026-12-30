@@ -13,9 +13,8 @@ Agent posts about a friend go to every chat they're in, 1:1s included, so all
 their friends hear it. Screen Time comparisons ("least in the group") go only
 to group chats.
 
-Python has no SpacetimeDB subscription SDK, so this polls over HTTP SQL and
-remembers the last ids it saw. The first poll only records where things are,
-so restarting the agents never re-posts old news.
+This polls and remembers the last ids it saw. The first poll only records
+where things are, so restarting the agents never re-posts old news.
 """
 
 import json
@@ -28,9 +27,9 @@ from zoneinfo import ZoneInfo
 
 from .coordinator import propose
 from .events import EVENTS, chat_name
-from .group import Friend, FriendUpdate, friend_update, group_friends
+from .group import Friend, FriendUpdate, demo_group_id, friend_update, group_friends
 from .llm import Llm
-from .stdb import ReducerRejected, StdbClient
+from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +91,7 @@ class Friendly:
 
 @dataclass
 class Watcher:
-    stdb: StdbClient
+    db: Db
     llm: Llm
     primed: bool = False
     last_checkin: int = 0
@@ -105,43 +104,36 @@ class Watcher:
     active_goals: set[int] = field(default_factory=set)
     # The demo group: reset_demo + seed_demo makes a new one. New 1:1s and
     # groups appear all the time and don't change it.
-    first_group: int | None = None
+    demo_group: int | None = None
 
     async def tick(self, gather: Callable[[], Awaitable[list[FriendUpdate]]]) -> None:
         """One poll. `gather` asks the friend agents for updates (used for plans)."""
         friends = {
             r["id"]: Friendly(r["id"], r["name"], r["timezone"])
-            for r in await self.stdb.sql("SELECT id, name, timezone FROM friend")
+            for r in await self.db.select("friend", "id, name, timezone")
         }
-        checkins = await self.stdb.sql("SELECT id, friend_id, text, source FROM checkin")
-        goals = await self.stdb.sql("SELECT id, friend_id, description, status FROM goal")
-        messages = await self.stdb.sql(
-            "SELECT id, group_id, friend_id, text FROM feed_item WHERE kind = 'message'"
-        )
-        stats = await self.stdb.sql("SELECT id, friend_id, type, value, source FROM stat")
-        photos = await self.stdb.sql("SELECT id, friend_id, place_name, obscurity_score, caption FROM photo")
+        goals = await self.db.select("goal", "id, friend_id, description, status")
         done = {g["id"] for g in goals if g["status"] == "done"}
         active = {g["id"] for g in goals if g["status"] != "done"}
 
         # reset_demo + seed_demo makes a new group, and ids keep counting up, so
         # the reseeded history would look new. Start over when that happens.
-        first_group = min((r["id"] for r in await self.stdb.sql("SELECT id FROM friend_group")), default=None)
-        if not self.primed or first_group != self.first_group:
-            self.last_checkin = max((c["id"] for c in checkins), default=0)
-            self.last_message = max((m["id"] for m in messages), default=0)
-            self.last_stat = max((x["id"] for x in stats), default=0)
-            self.last_photo = max((p["id"] for p in photos), default=0)
+        demo_group = await demo_group_id(self.db)
+        if not self.primed or demo_group != self.demo_group:
+            self.last_checkin = await self.db.newest("checkin")
+            self.last_message = await self.db.newest("feed_item")
+            self.last_stat = await self.db.newest("stat")
+            self.last_photo = await self.db.newest("photo")
             self.active_goals = active
-            self.first_group = first_group
+            self.demo_group = demo_group
             self.primed = True
             return
 
-        for c in sorted(checkins, key=lambda c: c["id"]):
-            if c["id"] > self.last_checkin:
-                self.last_checkin = c["id"]
-                if friend := friends.get(c["friend_id"]):
-                    await self.share(friend, "highlight", f"{friend.first} checked in: \"{c['text']}\"",
-                                     fallback=f"{friend.first} checked in: {c['text']}")
+        for c in await self.db.select("checkin", "id, friend_id, text", after=self.last_checkin):
+            self.last_checkin = c["id"]
+            if friend := friends.get(c["friend_id"]):
+                await self.share(friend, "highlight", f"{friend.first} checked in: \"{c['text']}\"",
+                                 fallback=f"{friend.first} checked in: {c['text']}")
 
         for g in goals:
             if g["id"] in done and g["id"] in self.active_goals:
@@ -151,42 +143,39 @@ class Watcher:
                                      fallback=f"{friend.first} hit their goal: {g['description']} 🎯", always=True)
         self.active_goals = active
 
-        new_stats = [x for x in sorted(stats, key=lambda x: x["id"]) if x["id"] > self.last_stat]
-        if new_stats:
+        if new_stats := await self.db.select("stat", "id, friend_id, type, value, source", after=self.last_stat):
             self.last_stat = new_stats[-1]["id"]
-            await self.stats(friends, new_stats, stats)
+            await self.stats(friends, new_stats)
 
-        for p in sorted(photos, key=lambda p: p["id"]):
-            if p["id"] > self.last_photo:
-                self.last_photo = p["id"]
-                friend = friends.get(p["friend_id"])
-                if friend and p["obscurity_score"] >= OBSCURE_PLACE:
-                    # The caption was already written (and consent checked) when it was added.
-                    await self.post(friend, "obscure_place", f"Weirdest place of the week: {p['caption']}")
+        for p in await self.db.select("photo", "id, friend_id, obscurity_score, caption", after=self.last_photo):
+            self.last_photo = p["id"]
+            friend = friends.get(p["friend_id"])
+            if friend and p["obscurity_score"] >= OBSCURE_PLACE:
+                # The caption was already written (and consent checked) when it was added.
+                await self.post(friend, "obscure_place", f"Weirdest place of the week: {p['caption']}")
 
-        for m in sorted(messages, key=lambda m: m["id"]):
-            if m["id"] > self.last_message:
-                self.last_message = m["id"]
-                if CATCH_UP.search(m["text"]):
-                    who = friends.get(m["friend_id"])
-                    said = m["text"] if len(m["text"]) <= 70 else m["text"][:69] + "…"
-                    await EVENTS.emit(
-                        "trigger",
-                        f"{who.first if who else 'Someone'} said “{said}” in {await chat_name(self.stdb, m['group_id'])}",
-                        actor=m["friend_id"],
-                        group=m["group_id"],
-                        pause=True,
-                    )
-                    await self.plan(m["group_id"], gather)
+        for m in await self.db.select("feed_item", "id, group_id, friend_id, text", kind="message", after=self.last_message):
+            self.last_message = m["id"]
+            if CATCH_UP.search(m["text"]):
+                who = friends.get(m["friend_id"])
+                said = m["text"] if len(m["text"]) <= 70 else m["text"][:69] + "…"
+                await EVENTS.emit(
+                    "trigger",
+                    f"{who.first if who else 'Someone'} said “{said}” in {await chat_name(self.db, m['group_id'])}",
+                    actor=m["friend_id"],
+                    group=m["group_id"],
+                    pause=True,
+                )
+                await self.plan(m["group_id"], gather)
 
-    async def stats(self, friends: dict[int, Friendly], new: list[dict], all_stats: list[dict]) -> None:
+    async def stats(self, friends: dict[int, Friendly], new: list[dict]) -> None:
         """Real data (not seed) becomes a post only if the friend shares that source as highlights."""
         consent = {
             (r["friend_id"], r["source"]): r["share_level"]
-            for r in await self.stdb.sql("SELECT friend_id, source, share_level FROM consent")
+            for r in await self.db.select("consent", "friend_id, source, share_level")
         }
         roast_ok = {
-            r["friend_id"]: r["roast_ok"] for r in await self.stdb.sql("SELECT friend_id, roast_ok FROM friend_settings")
+            r["friend_id"]: r["roast_ok"] for r in await self.db.select("friend_settings", "friend_id, roast_ok")
         }
         for x in new:
             friend = friends.get(x["friend_id"])
@@ -208,15 +197,15 @@ class Watcher:
             elif x["type"] == "steps" and health and value.get("count", 0) >= STEP_WIN:
                 await self.share(friend, "highlight", f"{friend.first} walked {value['count']:,} steps today.",
                                  fallback=f"{friend.first} walked {value['count']:,} steps today 👟")
-            elif x["type"] == "screen_time" and consent.get((friend.id, "screen_time")) == "highlights":
-                await self.screen_time(friend, value, friends, all_stats, consent, roast_ok)
+            elif consent.get((friend.id, "screen_time")) == "highlights":
+                await self.screen_time(friend, value, friends, consent, roast_ok)
             # Sleep and Canvas deadlines are never posted: they're for check-on-me and planning only.
 
-    async def screen_time(self, friend, value, friends, all_stats, consent, roast_ok) -> None:
+    async def screen_time(self, friend, value, friends, consent, roast_ok) -> None:
         """Lowest in the group gets praised; highest only as an opted-in roast."""
         latest: dict[int, float] = {}
-        for x in sorted(all_stats, key=lambda x: x["id"]):
-            if x["type"] == "screen_time" and consent.get((x["friend_id"], "screen_time")) == "highlights":
+        for x in await self.db.select("stat", "friend_id, value", type="screen_time"):
+            if consent.get((x["friend_id"], "screen_time")) == "highlights":
                 try:
                     latest[x["friend_id"]] = float(json.loads(x["value"])["daily_avg_hours"])
                 except (ValueError, KeyError, TypeError):
@@ -268,7 +257,7 @@ class Watcher:
         posted = 0
         for group in await self.chats_of(friend.id, groups_only=groups_only):
             try:
-                await self.stdb.call(
+                await self.db.call(
                     "post_feed_item",
                     group_id=group,
                     friend_id=friend.id,
@@ -279,15 +268,15 @@ class Watcher:
                 )
                 log.info("Posted %s for %s in chat %s", kind, friend.name, group)
                 posted += 1
-            except ReducerRejected as e:
-                # Daily limit or consent: the module said no, so skip this chat.
+            except Rejected as e:
+                # Daily limit or consent: the database said no, so skip this chat.
                 log.info("Skipped %s for %s in chat %s: %s", kind, friend.name, group, e)
         return posted
 
     async def plan(self, group_id: int, gather: Callable[[], Awaitable[list[FriendUpdate]]]) -> None:
         """Plans for the people in this chat only. Friends without a running
         agent (signed up since the agents started) are read directly."""
-        members = await group_friends(self.stdb, group_id)
+        members = await group_friends(self.db, group_id)
         ids = {f.id for f in members}
         for f in members:
             await EVENTS.emit("request", f"Coordinator asked {f.name.split()[0]}’s agent for their week",
@@ -295,22 +284,22 @@ class Watcher:
         updates = [u for u in await gather() if u.friend.id in ids]
         have = {u.friend.id for u in updates}
         since = datetime.now(UTC) - LOOKBACK
-        updates += [await friend_update(self.stdb, f, since) for f in members if f.id not in have]
-        if EVENTS.stdb is not None:
-            private = await kept_private(self.stdb, members)
+        updates += [await friend_update(self.db, f, since) for f in members if f.id not in have]
+        if EVENTS.db is not None:
+            private = await kept_private(self.db, members)
             for u in updates:
                 await EVENTS.emit("reply", shared_summary(u), actor=u.friend.id, group=group_id,
                                   detail=f"🔒 kept private: {', '.join(private[u.friend.id])}", pause=True)
-        result = await propose(self.stdb, group_id, updates, llm=self.llm)
+        result = await propose(self.db, group_id, updates, llm=self.llm)
         log.info("Catch-up request: %s", result.splitlines()[0])
 
     async def chats_of(self, friend_id: int, *, groups_only: bool = False) -> list[int]:
         """Chats the friend is in that still have someone to hear it (a 1:1 left
         by an unfriended friend has one member), optionally group chats only."""
-        members = await self.stdb.sql("SELECT group_id, friend_id FROM membership")
+        members = await self.db.select("membership", "group_id, friend_id")
         mine = {m["group_id"] for m in members if m["friend_id"] == friend_id}
         size = {g: sum(m["group_id"] == g for m in members) for g in mine}
-        groups = await self.stdb.sql("SELECT id, is_direct FROM friend_group")
+        groups = await self.db.select("friend_group", "id, is_direct")
         return sorted(
             g["id"] for g in groups
             if g["id"] in mine and size[g["id"]] > 1 and not (groups_only and g["is_direct"])
@@ -329,13 +318,13 @@ def shared_summary(u: FriendUpdate) -> str:
     return f"{first}’s agent: {', '.join(bits)}"
 
 
-async def kept_private(stdb: StdbClient, members: list[Friend]) -> dict[int, list[str]]:
+async def kept_private(db: Db, members: list[Friend]) -> dict[int, list[str]]:
     """What each friend's agent knows but didn't hand over, by their settings."""
     ids = {f.id for f in members}
     consent = {(r["friend_id"], r["source"]): r["share_level"]
-               for r in await stdb.sql("SELECT friend_id, source, share_level FROM consent") if r["friend_id"] in ids}
-    stats = [r for r in await stdb.sql("SELECT friend_id, type, value FROM stat") if r["friend_id"] in ids]
-    photos = {r["friend_id"] for r in await stdb.sql("SELECT friend_id FROM photo")}
+               for r in await db.select("consent", "friend_id, source, share_level") if r["friend_id"] in ids}
+    stats = [r for r in await db.select("stat", "friend_id, type, value") if r["friend_id"] in ids]
+    photos = {r["friend_id"] for r in await db.select("photo", "friend_id")}
     out: dict[int, list[str]] = {}
     for f in members:
         items = []
@@ -350,7 +339,7 @@ async def kept_private(stdb: StdbClient, members: list[Friend]) -> dict[int, lis
                 except (ValueError, AttributeError):
                     n = 0
                 items.append(f"{n} Canvas deadline titles" if n else "Canvas deadlines")
-            elif x["type"] == "screen_time" and consent.get((f.id, "screen_time")) != "highlights":
+            elif consent.get((f.id, "screen_time")) != "highlights":
                 items.append("Screen Time numbers")
         if f.id in photos:
             items.append("exact photo locations")

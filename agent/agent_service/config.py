@@ -12,10 +12,10 @@ load_dotenv(REPO_ROOT / ".env")
 
 @dataclass(frozen=True)
 class Settings:
-    stdb_uri: str
-    stdb_db: str
-    stdb_token: str
+    supabase_url: str
+    supabase_secret_key: str
     anthropic_api_key: str
+    claude_login: bool
     web_origins: list[str]
     fetch_agent_seed: str
     agentverse_api_key: str
@@ -28,17 +28,17 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    token = os.environ.get("SPACETIMEDB_TOKEN", "")
-    if not token:
+    url, key = os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_SECRET_KEY", "")
+    if not url or not key:
         raise RuntimeError(
-            "SPACETIMEDB_TOKEN is not set. Put the owner token "
-            "(spacetime login show --token) in .env at the repo root."
+            "Set SUPABASE_URL and SUPABASE_SECRET_KEY in .env at the repo root "
+            "(Supabase dashboard: Project Settings > API Keys)."
         )
     return Settings(
-        stdb_uri=os.environ.get("SPACETIMEDB_URI", "http://localhost:3000"),
-        stdb_db=os.environ.get("SPACETIMEDB_DB_NAME", "calhacks"),
-        stdb_token=token,
+        supabase_url=url,
+        supabase_secret_key=key,
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
+        claude_login=os.environ.get("CLAUDE_LOGIN") == "1",
         web_origins=[
             o.strip()
             for o in os.environ.get("WEB_ORIGINS", "*").split(",")

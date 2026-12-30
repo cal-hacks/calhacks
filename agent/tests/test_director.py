@@ -1,21 +1,21 @@
 import asyncio
-import re
 
 from agent_service.director import DECIDING_VOTE_WAIT_S, Director
 from agent_service.llm import VISION_MODEL
+from tests.fakedb import FakeDb
 
 
-class FakeStdb:
-    """In-memory tables answering the director's SQL, and the reducers it calls."""
+class ChatDb(FakeDb):
+    """The cast's chats, where messages, posts and votes show up like the real thing."""
 
     def __init__(self):
-        self.tables = {
+        super().__init__(**{
             # Riley (1) and Maya (2) are signed in; Priya (3) and Sam (4) are the cast.
             "friend": [
-                {"id": 1, "name": "Riley Demo", "username": "demo", "identity": "0xabc"},
-                {"id": 2, "name": "Maya Chen", "username": "maya_runs", "identity": "0xdef"},
-                {"id": 3, "name": "Priya Kumar", "username": "priya.k", "identity": None},
-                {"id": 4, "name": "Sam Lee", "username": "sam_l", "identity": None},
+                {"id": 1, "name": "Riley Demo", "username": "demo", "is_cast": False},
+                {"id": 2, "name": "Maya Chen", "username": "maya_runs", "is_cast": False},
+                {"id": 3, "name": "Priya Kumar", "username": "priya.k", "is_cast": True},
+                {"id": 4, "name": "Sam Lee", "username": "sam_l", "is_cast": True},
             ],
             "friend_group": [{"id": 7, "name": "Class of ’25", "is_direct": False},
                              {"id": 9, "name": "", "is_direct": True}],
@@ -25,25 +25,14 @@ class FakeStdb:
             "plan": [],
             "plan_option": [],
             "plan_vote": [],
-        }
-        self.calls: list[tuple[str, dict]] = []
+        })
 
-    async def sql(self, query: str) -> list[dict]:
-        m = re.match(r"SELECT (.+?) FROM (\w+)(?: WHERE (.+))?$", query)
-        columns, table, where = m.group(1).split(", "), m.group(2), m.group(3)
-        rows = self.tables[table]
-        for cond in (where.split(" AND ") if where else []):
-            col, val = cond.split(" = ")
-            rows = [r for r in rows if str(r[col]) == val.strip("'")]
-        return [{c: r[c] for c in columns} for r in rows]
-
-    async def call(self, reducer: str, **args) -> None:
-        self.calls.append((reducer, args))
-        if reducer == "cast_send_message":
+    def on_call(self, action: str, args: dict) -> None:
+        if action == "cast_send_message":
             self.add_item(args["group_id"], args["friend_id"], "message", args["text"], "friend")
-        elif reducer == "post_feed_item":
+        elif action == "post_feed_item":
             self.add_item(args["group_id"], args["friend_id"], args["kind"], args["text"], "agent")
-        elif reducer == "vote_plan":
+        elif action == "vote_plan":
             self.vote(args["plan_id"], args["friend_id"], args["option_id"])
 
     def add_item(self, group, friend, kind, text, by):
@@ -81,8 +70,8 @@ async def settle(d: Director):
 
 
 async def setup(reply="omg yes!!"):
-    db, llm = FakeStdb(), FakeLlm(reply)
-    d = Director(db, llm, pace=0)  # type: ignore[arg-type]
+    db, llm = ChatDb(), FakeLlm(reply)
+    d = Director(db.client(), llm, pace=0)
     await d.tick()  # primes: nothing that already happened gets a response
     assert db.calls == []
     return db, llm, d
@@ -171,7 +160,7 @@ async def test_votes_resume_on_a_plan_left_open_across_a_restart():
     db, _, d = await setup()
     db.propose(5, 7, ["🍕 Pizza · Wed", "🎨 Gartic Phone · Thu"])
     db.vote(5, 3, 50)  # Priya voted before the restart
-    fresh = Director(db, FakeLlm(), pace=0)  # type: ignore[arg-type]
+    fresh = Director(db.client(), FakeLlm(), pace=0)
     await fresh.tick()  # primes
     await fresh.tick()  # picks up the open plan
     await settle(fresh)

@@ -4,8 +4,7 @@ The agent service's host (Render's free plan) wipes its disk on every
 restart and redeploy, and it restarts each time it wakes from sleep. Google
 refresh tokens and Canvas tokens kept only in a file would vanish, and a
 connected calendar would quietly stop syncing. So each store also mirrors
-its JSON into the module's private `secret` table (only the database owner,
-this service, can read it) and loads from there on startup.
+its JSON into the database's `secret` table (only this service can read it) and loads from there on startup.
 """
 
 import asyncio
@@ -13,7 +12,7 @@ import json
 import logging
 from typing import Any
 
-from .stdb import StdbClient
+from .db import Db
 
 log = logging.getLogger(__name__)
 
@@ -25,15 +24,15 @@ class Mirror:
     order, so a slow write can't overwrite a newer one.
     """
 
-    def __init__(self, stdb: StdbClient, key: str):
-        self.stdb = stdb
+    def __init__(self, db: Db, key: str):
+        self.db = db
         self.key = key
         self._pending: str | None = None
         self._task: asyncio.Task | None = None
 
     async def load(self) -> dict[str, Any]:
         try:
-            rows = await self.stdb.sql(f"SELECT value FROM secret WHERE key = '{self.key}'")
+            rows = await self.db.select("secret", "value", key=self.key)
         except Exception:
             log.warning("Couldn't load saved %s", self.key, exc_info=True)
             return {}
@@ -57,6 +56,6 @@ class Mirror:
         while self._pending is not None:
             value, self._pending = self._pending, None
             try:
-                await self.stdb.call("put_secret", key=self.key, value=value)
+                await self.db.call("put_secret", key=self.key, value=value)
             except Exception:
                 log.warning("Couldn't save %s", self.key, exc_info=True)

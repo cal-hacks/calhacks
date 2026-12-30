@@ -1,6 +1,3 @@
-// Shapes mirror the SpacetimeDB tables in calhacks13-plan section 5, so the
-// local store in db.ts can be swapped for SpacetimeDB subscriptions later.
-
 export type Id = string;
 
 export type AuthProvider = "password" | "google";
@@ -17,9 +14,6 @@ export interface User {
   email?: string;
   phone?: string;
   authProvider: AuthProvider;
-  passwordHash?: string;
-  salt?: string;
-  googleSub?: string;
   displayName: string;
   bio: string;
   city: string;
@@ -28,8 +22,6 @@ export interface User {
   /** Which profile fields friends can see. */
   profileVisibility: { city: boolean; bio: boolean; goals: boolean };
   onboarded: boolean;
-  /** Seed users are other people "on the platform" for the demo. */
-  isSeed?: boolean;
   /**
    * Set for people mirrored from the live server (other signed-up users): their
    * friend id there. Their `id` is `f_<remoteId>`. They can't log in here.

@@ -9,7 +9,7 @@ calendar sync keeps working (google_calendar.py renews the access token).
    `state` and answer with Google's consent URL, so nothing about the friend
    goes in the URL.
 2. Google sends the browser to GET /oauth/google/callback with a code. We
-   swap it for tokens, store them (on disk, never in SpacetimeDB), sync free
+   swap it for tokens, store them (never readable by any app), sync free
    time right away and send the browser back to the app.
 """
 
@@ -157,7 +157,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
             refresh_token=tokens.get("refresh_token") or (earlier.refresh_token if earlier else None),
         ),
     )
-    status = await sync_friend(request.app.state.stdb, http, store, pending.friend_id, now=now, oauth=oauth)
+    status = await sync_friend(request.app.state.db, http, store, pending.friend_id, now=now, oauth=oauth)
     account = email_from_id_token(tokens.get("id_token")) or "Google account"
     log.info("Google Calendar connected for friend %s (%s)", pending.friend_id, status)
     return RedirectResponse(

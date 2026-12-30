@@ -23,7 +23,7 @@ The iOS Simulator reaches the web server at `http://localhost:8000` (the app's d
 `POST /agent/chat` takes the full message history and runs one Claude turn with
 the tools in `app/tools.py` (`list_goals`, `create_goal`, `log_progress`,
 `update_goal`, `get_progress_summary`). The tools **execute on the phone**,
-because goals live on-device until the SpacetimeDB backend lands. The app
+because goal history lives on-device for now. The app
 (`mobile/src/lib/agent.ts`) runs each `tool_use` block, sends every
 `tool_result` back in one message, and repeats until Claude replies with text.
 
@@ -37,41 +37,33 @@ because goals live on-device until the SpacetimeDB backend lands. The app
   (the app sends `EXPO_PUBLIC_AGENT_KEY`). Anything bundled in an app can be
   extracted, so put real per-user auth in front of this before launch.
 
-## Talking to SpacetimeDB
+## Talking to the database
 
-`agent_service/stdb.py` wraps the HTTP API:
+`agent_service/db.py` reads tables and calls actions in Supabase with the
+project's secret key (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`). The tables, rules
+and actions are in `supabase/migrations/`; `npm run dev` in `supabase/` runs a
+local stand-in.
 
 ```python
-stdb = StdbClient(uri, db, token)
-await stdb.call("post_feed_item", group_id=1, friend_id=2, kind="highlight",
-                text="...", reply_to_id=0, local_date="2026-10-24")
-rows = await stdb.sql("SELECT id, name FROM friend")   # list of dicts
+db = Db(url, key)
+await db.call("post_feed_item", group_id=1, friend_id=2, kind="highlight",
+              text="...", reply_to_id=0, local_date="2026-10-24")
+rows = await db.select("friend", "id, name")            # list of dicts, oldest first
+rows = await db.select("feed_item", "id, text", after=120, group_id=1)
 ```
 
-- Pass snake_case keyword arguments; `call` converts them to the camelCase names SpacetimeDB expects.
-- `ReducerRejected` means a rule said no (consent off, daily limit, roast not allowed). Skip it; don't retry.
-- `sql` decodes options (`None` or the value), timestamps (UTC `datetime`) and identities (hex string).
+- `Rejected` means a rule said no (consent off, daily limit, roast not allowed). Skip it; don't retry.
+- Columns ending in `_at` come back as `datetime`.
 
 ## Which friend is calling: ingest tokens
 
 The iOS Shortcut and browser uploads send `Authorization: Bearer <ingest token>`. The service hashes it and looks it up in the private `ingest_token` table.
 
-The web app sets the token up once per friend, after `join_group` or `claim_friend`:
-
-```ts
-const bytes = crypto.getRandomValues(new Uint8Array(32));
-const token = btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, c => ({ '+': '-', '/': '_', '=': '' })[c]!);
-const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-const tokenHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-await conn.reducers.setIngestToken({ tokenHash });
-localStorage.setItem('ingestToken', token); // show it on the Shortcut setup screen
-```
-
-Only the hash goes into SpacetimeDB. Calling `set_ingest_token` again replaces the old token, so a lost token is fixed by making a new one.
+The apps make one the first time they need it (`ingestToken()` in `live.ts`) and keep it on the device. Only its SHA-256 hash goes into the database. Calling `set_ingest_token` again replaces the old token, so a lost token is fixed by making a new one.
 
 ## Endpoints
 
-All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`. Writes go through agent-only reducers, so a source the friend has turned off is refused with 403 and the module's reason.
+All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`. Writes go through agent-only actions, so a source the friend has turned off is refused with 403 and the database's reason.
 
 | Endpoint | Body | What it does |
 |---|---|---|
@@ -84,7 +76,7 @@ All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`
 | `POST /canvas/token` | `{"base_url", "token"}` | Canvas planner deadlines for the next week (3+ = heavy week); refreshed hourly. Only `https` public hostnames |
 | `POST /agent/chat` | | Goal-coach chat (above) |
 
-Google and Canvas tokens are kept on disk next to this README (`.google_tokens.json`, `.canvas_tokens.json`, mode 600, gitignored), never in SpacetimeDB. Allowed browser origins come from `WEB_ORIGINS` (default `*`: requests carry bearer tokens, not cookies).
+Google and Canvas tokens are kept on disk (`.google_tokens.json`, `.canvas_tokens.json`, mode 600, gitignored) and in the database's `secret` table, which no app can read, so they survive a restart on Render. Allowed browser origins come from `WEB_ORIGINS` (default `*`: requests carry bearer tokens, not cookies).
 
 ## What the watcher posts
 

@@ -1,6 +1,6 @@
 // Minimal synchronous SHA-256. crypto.subtle only exists in secure contexts,
 // and the dev server is often opened from a phone over plain http on the LAN.
-// Demo-grade only: real password auth must live server-side.
+// Used for one-time tokens; passwords are Supabase's business.
 
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -58,12 +58,6 @@ export function sha256(message: string): string {
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
   }
   return Array.from(h, (x) => x.toString(16).padStart(8, "0")).join("");
-}
-
-export function hashPassword(password: string, salt: string): string {
-  let out = salt + password;
-  for (let i = 0; i < 1000; i++) out = sha256(salt + out);
-  return out;
 }
 
 export function randomSalt(): string {

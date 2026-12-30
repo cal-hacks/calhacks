@@ -1,15 +1,24 @@
 import { useSyncExternalStore } from "react";
 import type { DB } from "./types";
-import { seedDB } from "./seed";
 
-// Local, localStorage-backed stand-in for the SpacetimeDB module. Components
-// read through useDB() (like a subscription) and write only through api.ts
-// (like reducer calls), so swapping in the SpacetimeDB client touches only
-// this file and api.ts.
+// What's only on this device: goal history, per-friend sharing choices and
+// device permissions, plus a copy of the people and friendships on the server
+// (live.ts). Screens read it through useDB() and write through api.ts.
 
 const STORAGE_KEY = "orbit.db";
-// Bumped when the seed changes so old browsers pick up the new one.
-const DB_VERSION = 3;
+// Bumped when the shape changes; older data is dropped.
+const DB_VERSION = 4;
+
+const emptyDB = (): DB => ({
+  users: [],
+  permissions: [],
+  connections: [],
+  sharing: [],
+  goals: [],
+  logs: [],
+  session: { userId: null },
+  version: DB_VERSION,
+});
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -22,9 +31,9 @@ function load(): DB {
       if (parsed.version === DB_VERSION) return parsed;
     }
   } catch {
-    // Storage blocked or corrupt; fall through to a fresh seed.
+    // Storage blocked or corrupt; start empty.
   }
-  return seedDB(DB_VERSION);
+  return emptyDB();
 }
 
 let state: DB = load();
@@ -44,12 +53,6 @@ export function getDB(): DB {
 /** Apply an immutable update and notify subscribers. */
 export function mutate(fn: (db: DB) => DB) {
   state = fn(state);
-  persist();
-  listeners.forEach((l) => l());
-}
-
-export function resetDB() {
-  state = seedDB(DB_VERSION);
   persist();
   listeners.forEach((l) => l());
 }
