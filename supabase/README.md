@@ -34,6 +34,9 @@ it stops. The apps use it by default in development.
   (or `reactions`, `plans`, `social`, `me`, `goals`, `reminders`, `agents`) to the private channel
   `friend:<id>` of everyone who may see it, and the app reads that part again.
   The content itself never goes over the channel.
+- **Plan page:** `share_plan()` makes the token in `/plan/<token>`. `shared_plan()` and
+  `vote_shared_plan()` are the only functions signed-out callers may use; both need
+  that token and reach only that plan. `web/api/plan.js` adds the link preview.
 - **Notifications:** triggers queue who should hear about what in `app.push`. The
   agent service calls `claim_pushes()` every few seconds, sends what's due, and
   settles it with `finish_pushes()`. Quiet hours, mutes, bundling and wording

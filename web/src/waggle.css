@@ -138,6 +138,7 @@
     border-right: 0; border-top: 2px solid var(--ink);
   }
   .brand, .sidebar-me { display: none; }
+  .plan-page .brand { display: flex; }
   .nav-item { flex-direction: column; gap: 0; padding: 4px 2px; font-size: 14px; position: relative; flex: 1; min-width: 0; border-radius: 12px; }
   .badge { position: absolute; top: 0; right: 14%; margin: 0; }
   .content { padding: 20px 16px 104px; }
