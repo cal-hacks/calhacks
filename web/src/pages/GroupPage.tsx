@@ -27,6 +27,7 @@ import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
+import { SafetyButton } from "../components/Safety";
 import { PlusIcon } from "../components/icons";
 import { AddToCalendar } from "../components/AddToCalendar";
 import { SharePlan } from "../components/SharePlan";
@@ -368,6 +369,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
         <div>{item.text}</div>
         <div className="small muted">{timeLabel(item)}</div>
         <Reactions item={item} reactions={reactions} meId={live.me?.id} />
+        {!mine && author && <SafetyButton person={author} about={item} label="⋯" />}
       </div>
     </article>
   );

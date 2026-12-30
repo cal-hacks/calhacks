@@ -48,6 +48,9 @@ it stops. The apps use it by default in development.
 - **Invite links:** `create_invite()` makes the token in `/join/<token>`. Opening one
   needs an account, so signed-out callers still get nothing. Links last 14 days
   from when they were last shared.
+- **Blocks and reports:** `block_person()` ends the friendship; row level security
+  then hides the other's messages in shared groups. Read reports in the SQL Editor:
+  `select r.*, a.username as reporter, b.username as about from report r join friend a on a.id = r.reporter_id join friend b on b.id = r.about_id order by r.id desc;`
 - **Goals:** a person's goals and history are in `my_goal` and `goal_log`, which
   only they can read. `sync_goals()` saves what changed on a device and returns
   everything. Goals the agents may share also get a row in `goal`, with this

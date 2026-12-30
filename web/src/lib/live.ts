@@ -531,6 +531,28 @@ export const acceptFriendRequest = (fromId: number) => act("accept_friend_reques
 /** Decline, cancel or unfriend. */
 export const removeFriend = (friendId: number) => act("remove_friend", { friend_id: friendId }, "social");
 
+export interface BlockedPerson {
+  id: number;
+  username: string;
+  name: string;
+  avatar: string;
+}
+
+export const myBlocks = () => act<BlockedPerson[]>("my_blocks", {});
+
+/** Ends the friendship and 1:1 chat, and hides what they write in groups. */
+export async function blockPerson(friendId: number) {
+  const chat = directChatWith(friendId);
+  await act("block_person", { friend_id: friendId }, "social", "reactions", "me");
+  if (chat && chat.id === openGroupId) openChat(null);
+}
+
+export const unblockPerson = (friendId: number) => act("unblock_person", { friend_id: friendId }, "social", "reactions");
+
+/** Tells whoever runs Waggle about someone, or one of their messages. */
+export const reportPerson = (friendId: number, reason: string, note: string, feedItemId = 0) =>
+  act("report_person", { friend_id: friendId, reason, note, feed_item_id: feedItemId });
+
 /** Make a group chat of friends and open it. */
 export async function createGroup(name: string, friendIds: number[]) {
   openChat(await act<number>("create_group", { name, friend_ids: friendIds }, "social"));

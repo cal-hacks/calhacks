@@ -184,3 +184,7 @@
   .confetti-pieces { display: none; }
   .confetti-banner { animation: none; }
 }
+
+/* Block or report, opened under a person or message */
+.safety { width: 100%; border: 2px solid var(--ink); border-radius: 12px; padding: 12px; background: var(--card); }
+.person:has(.safety) { flex-wrap: wrap; }

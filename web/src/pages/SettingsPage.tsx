@@ -10,6 +10,7 @@ import { Toggle } from "../components/Toggle";
 import { BudgetSettings } from "../components/BudgetSettings";
 import { PermissionCards } from "../components/PermissionCards";
 import { ReminderSettings } from "../components/ReminderSettings";
+import { BlockedPeople } from "../components/Safety";
 
 export function SettingsPage() {
   const me = currentUser(useDB())!;
@@ -42,6 +43,7 @@ export function SettingsPage() {
         </div>
         <BudgetSettings key={me.id} />
       </section>
+      <BlockedPeople />
       <AccountSection me={me} />
     </div>
   );
