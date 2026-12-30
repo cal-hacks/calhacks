@@ -69,6 +69,15 @@ export interface PlanOption {
   label: string;
   detail: string;
   startsAt: Date | null;
+  /** The friend who suggested this time; null if an agent did. */
+  suggestedBy: number | null;
+}
+
+/** Someone who could make an option work. It doesn't count as a vote. */
+export interface PlanMaybe {
+  planId: number;
+  optionId: number;
+  friendId: number;
 }
 
 /** A locked-in plan that has happened, which I haven't said anything about yet. */

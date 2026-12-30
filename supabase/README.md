@@ -55,6 +55,8 @@ it stops. The apps use it by default in development.
   only they can read. `sync_goals()` saves what changed on a device and returns
   everything. Goals the agents may share also get a row in `goal`, with this
   period's progress, which `sync_goals()` keeps in step.
+- **Maybe and other times:** `maybe_option()` marks an option without voting, and
+  never counts. `suggest_time()` adds an option at another time and posts a message.
 - **Reminders:** `my_reminders()` works out which friends' birthdays and chosen
   holidays fall in the next week each time an app asks. Holidays that move, such
   as Easter and Diwali, have dates up to 2029 in `holiday_date`; add more after.

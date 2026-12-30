@@ -629,6 +629,58 @@ describe('plans', () => {
   });
 });
 
+describe('maybe, and another time', () => {
+  const soon = () => new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3 * 86_400_000);
+  let id: number, a: number, b: number;
+  beforeEach(async () => {
+    id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [
+      { label: 'Tacos · Sat Jan 2, 6:00 PM PST', detail: "Mission St · Everyone's free for 3h+; after Sam's deadlines", startsAt: new Date(Date.now() + 86_400_000).toISOString(), mapLink: 'https://maps.example.com/' },
+      { label: 'Ramen' }] });
+    [a, b] = (await all('select id from plan_option where plan_id = $1 order by id', [id])).map(o => o.id);
+  });
+  const maybes = async (p: Person) => (await as(p.who, 'select option_id, friend_id from plan_maybe order by 1, 2'));
+
+  test('a maybe shows but never counts, and swaps with a vote', async () => {
+    for (const p of [maya, sam, jordan]) await call(p.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await maybes(sam)).toHaveLength(3);
+    expect((await all('select status from plan where id = $1', [id]))[0].status).toBe('open');
+    await call(maya.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect((await maybes(sam)).map(m => m.friend_id)).toEqual([sam.id, jordan.id]);
+    await call(maya.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await all('select * from plan_vote where plan_id = $1', [id])).toEqual([]);
+    await call(maya.who, 'maybe_option', { option_id: a, maybe: false });
+    expect((await maybes(sam)).map(m => m.friend_id)).toEqual([sam.id, jordan.id]);
+  });
+
+  test('another time becomes an option with your vote, and the chat hears', async () => {
+    const at = soon();
+    const added = await call(sam.who, 'suggest_time', { option_id: a, starts_at: at.toISOString() });
+    const o = (await seen(maya, 'plan_option')).find(x => x.id === added)!;
+    expect(o.label).toMatch(/^Tacos · \w{3} \w{3} \d{1,2}, \d{1,2}:\d\d [AP]M \w+/);
+    expect(o).toMatchObject({ detail: 'Mission St', suggested_by: sam.id, map_link: 'https://maps.example.com/' });
+    expect(new Date(o.starts_at)).toEqual(at);
+    expect(await all('select friend_id, option_id from plan_vote where plan_id = $1', [id])).toEqual([{ friend_id: sam.id, option_id: added }]);
+    expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ friend_id: sam.id, kind: 'message', text: expect.stringMatching(/^How about .* for Tacos\?/) });
+    await expect(call(maya.who, 'suggest_time', { option_id: a, starts_at: at.toISOString() })).rejects.toThrow(/already an option/);
+    await call(sam.who, 'suggest_time', { option_id: b, starts_at: at.toISOString() });
+    await expect(call(sam.who, 'suggest_time', { option_id: b, starts_at: new Date(+at + 3600_000).toISOString() })).rejects.toThrow(/already suggested 2/);
+  });
+
+  test('only for people in the chat, times ahead and open plans', async () => {
+    const nina = await signUp('nina');
+    const at = soon().toISOString();
+    await expect(call(nina.who, 'suggest_time', { option_id: a, starts_at: at })).rejects.toThrow(/no such option/);
+    await expect(call(nina.who, 'maybe_option', { option_id: a, maybe: true })).rejects.toThrow(/no such option/);
+    await call(sam.who, 'maybe_option', { option_id: a, maybe: true });
+    expect(await maybes(nina)).toEqual([]);
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: '2020-01-01T00:00:00Z' })).rejects.toThrow(/passed/);
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: '2099-01-01T00:00:00Z' })).rejects.toThrow(/60 days/);
+    await call(maya.who, 'cancel_plan', { plan_id: id });
+    await expect(call(sam.who, 'suggest_time', { option_id: a, starts_at: at })).rejects.toThrow(/cancelled/);
+    await expect(call(sam.who, 'maybe_option', { option_id: a, maybe: true })).rejects.toThrow(/cancelled/);
+  });
+});
+
 describe('a plan anyone can vote on', () => {
   const key = (n: number) => String(n).padStart(32, '0');
   const open = (token: string, guest = '', who: Who = signedOut) => call(who, 'shared_plan', { token, guest });

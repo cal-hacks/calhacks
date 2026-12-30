@@ -17,6 +17,7 @@ import {
   type PastPlan,
   type Person,
   type Plan,
+  type PlanMaybe,
   type PlanOption,
   type PlanVote,
   type Reaction,
@@ -66,6 +67,7 @@ export interface LiveState {
   options: PlanOption[];
   votes: PlanVote[];
   guestVotes: GuestVote[];
+  maybes: PlanMaybe[];
   /** My own shared goals. */
   goals: LiveGoal[];
   myConsent: Consent[];
@@ -98,6 +100,7 @@ const EMPTY: LiveState = {
   options: [],
   votes: [],
   guestVotes: [],
+  maybes: [],
   goals: [],
   myConsent: [],
   sharing: [],
@@ -201,13 +204,14 @@ const PARTS = {
     return { reactions: await rows<Reaction>(newest("reaction", "id, feed_item_id, friend_id, emoji", 1000)) };
   },
   async plans() {
-    const [plans, options, votes, guestVotes] = await Promise.all([
+    const [plans, options, votes, guestVotes, maybes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
-      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at", 300)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at, suggested_by", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
       rows<GuestVote>(newest("guest_vote", "id, plan_id, option_id, name", 1000)),
+      rows<PlanMaybe>(supabase.from("plan_maybe").select("plan_id, option_id, friend_id").order("option_id", { ascending: false }).limit(1000)),
     ]);
-    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse(), guestVotes: guestVotes.reverse() };
+    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse(), guestVotes: guestVotes.reverse(), maybes };
   },
   async me() {
     const [goals, myConsent, settings, sharing, hiddenGoals] = await Promise.all([
@@ -597,6 +601,13 @@ export const toggleReaction = (feedItemId: number, emoji: string) =>
   act("toggle_reaction", { feed_item_id: feedItemId, emoji }, "reactions");
 
 export const votePlan = (planId: number, optionId: number) => act("vote_plan", { plan_id: planId, option_id: optionId }, "plans");
+
+/** Says maybe to an option, or takes it back. */
+export const maybeOption = (optionId: number, maybe: boolean) => act("maybe_option", { option_id: optionId, maybe }, "plans");
+
+/** Adds an option's idea at another time, with my vote and a message in the chat. */
+export const suggestTime = (optionId: number, at: Date) =>
+  act<number>("suggest_time", { option_id: optionId, starts_at: at.toISOString() }, "plans", "feed");
 
 /** The token of a plan's link, which anyone can open and vote with (/plan/<token>). */
 export const sharePlan = (planId: number) => act<string>("share_plan", { plan_id: planId });
