@@ -1,4 +1,12 @@
 {
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [{ "type": "host", "value": "calhacks-alpha.vercel.app" }],
+      "destination": "https://letswaggle.vercel.app/$1",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     { "source": "/plan/:token", "destination": "/api/plan?token=:token" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
