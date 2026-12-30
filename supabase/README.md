@@ -63,6 +63,9 @@ it stops. The apps use it by default in development.
 - **Budgets:** `my_budget()` shows people only their own. `plan_context()` gives the
   agent service the lowest in a chat, without whose it is. It drops ideas that cost
   more after Claude answers; Claude and the chat are never told there's a budget.
+- **Nudges:** the agent service calls `find_nudges()` every hour. It picks a friend
+  someone hasn't talked to (one a week) and handles Check on me. `my_nudges()` is
+  what each app shows, including friendversaries and plans from past years.
 - **Agents:** the agent service uses the secret key, which skips row level
   security. Only it can post as an agent.
 

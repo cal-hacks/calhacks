@@ -142,7 +142,7 @@ language sql stable security definer set search_path = '' as $$
     select 5, 'quiet:' || f.id || ':' || q.picked_at::date, 'quiet', f.id, 0, f.name, null
     from me join app.quiet_pick q on q.friend_id = me.id and q.picked_at > now() - interval '7 days'
     join friends f on f.id = q.about_id
-    where me.quiet and coalesce(app.last_talked(me.id, f.id), '-infinity') < q.picked_at
+    where me.quiet and coalesce(app.last_talked(me.id, f.id), '-infinity') < q.picked_at - interval '14 days'
   )
   select n.key, n.kind, n.friend_id, n.group_id, n.label, n.day from found n
   where not exists (select 1 from public.reminder_hidden h where h.friend_id = app.me() and h.key = n.key)

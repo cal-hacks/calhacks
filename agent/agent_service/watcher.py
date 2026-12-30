@@ -223,7 +223,7 @@ class Watcher:
                                  fallback=f"{friend.first} walked {value['count']:,} steps today 👟")
             elif consent.get((friend.id, "screen_time")) == "highlights":
                 await self.screen_time(friend, value, friends, consent, roast_ok)
-            # Sleep and Canvas deadlines are never posted: they're for check-on-me and planning only.
+            # Sleep and Canvas deadlines are never posted: they're for planning only.
 
     async def screen_time(self, friend, value, friends, consent, roast_ok) -> None:
         """Lowest in the group gets praised; highest only as an opted-in roast."""

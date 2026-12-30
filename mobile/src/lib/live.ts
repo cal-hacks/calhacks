@@ -14,6 +14,7 @@ import {
   type Holiday,
   type LiveGoal,
   type Membership,
+  type Nudge,
   type PastPlan,
   type Person,
   type Plan,
@@ -79,6 +80,8 @@ export interface LiveState {
   pastPlans: PastPlan[];
   /** Birthdays and holidays in the next week. */
   reminders: Reminder[];
+  /** Reasons to get in touch. */
+  nudges: Nudge[];
   /** Undefined until loaded. */
   reminderSettings?: ReminderSettings;
   /** The holidays there are to pick from. */
@@ -107,6 +110,7 @@ const EMPTY: LiveState = {
   hiddenGoals: [],
   pastPlans: [],
   reminders: [],
+  nudges: [],
   holidays: [],
 };
 
@@ -179,7 +183,7 @@ function merged(...lists: FeedItem[][]): FeedItem[] {
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
-const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [] };
+const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [], quiet: true, friendversaries: true };
 
 /** What can change, as the database names it (app.on_change), and how to read it again. */
 const PARTS = {
@@ -229,13 +233,17 @@ const PARTS = {
   },
   async reminders() {
     void reload("pastPlans").catch(warn("past plans")); // due at the same times
+    void reload("nudges").catch(warn("nudges"));
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
-      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
+      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays, quiet, friendversaries")),
       rows<Holiday>(supabase.from("holiday").select("key, name, emoji").order("sort")),
     ]);
     // Choices still being saved are newer than what was just read.
     return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
+  async nudges() {
+    return { nudges: await rows<Nudge>(supabase.rpc("my_nudges")) };
   },
   async pastPlans() {
     return { pastPlans: await rows<PastPlan>(supabase.rpc("plans_to_check")) };
@@ -525,7 +533,7 @@ export function liveFriends(s: LiveState): Person[] {
 
 export async function sendMessage(text: string, replyToId = 0) {
   if (!state.group) throw new Error("Open a chat first.");
-  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed");
+  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed", "nudges"); // getting in touch settles a nudge
 }
 
 export const sendFriendRequest = (toId: number) => act("send_friend_request", { to_id: toId }, "social");
@@ -638,7 +646,7 @@ export async function shareForPlanning(source: string) {
 }
 
 /** Roast me, Check on me and who gets nudged. Other settings keep their current values. */
-export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolean; trustedFriendIds?: number[] }) {
+export async function setSettings(patch: Partial<FriendSettings>) {
   const s = { roastOk: false, checkOnMe: false, trustedFriendIds: [], nudgePreview: true, ...state.mySettings, ...patch };
   await act(
     "set_friend_settings",
@@ -723,6 +731,20 @@ export async function setReminders(patch: Partial<Pick<ReminderSettings, "birthd
     loadReminders();
   }
 }
+
+/** Which nudges to get in touch I get. */
+export async function setNudges(patch: Partial<Pick<ReminderSettings, "quiet" | "friendversaries">>): Promise<void> {
+  const s = { ...NO_REMINDER_SETTINGS, ...state.reminderSettings, ...patch };
+  await act("set_nudges", { quiet: s.quiet, friendversaries: s.friendversaries }, "reminders");
+}
+
+export function hideNudge(key: string): Promise<void> {
+  set({ nudges: state.nudges.filter((n) => n.key !== key) });
+  return act("hide_nudge", { key }, "reminders");
+}
+
+/** Whether the friends I picked may be told I might like to hear from them. */
+export const answerCheck = (yes: boolean) => act("answer_check", { yes }, "reminders");
 
 /** Pick a holiday to be reminded of, or drop it. */
 export function toggleHoliday(key: string): Promise<void> {

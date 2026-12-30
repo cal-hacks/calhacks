@@ -233,6 +233,7 @@ const PARTS = {
   },
   async reminders() {
     void reload("pastPlans").catch(warn("past plans")); // due at the same times
+    void reload("nudges").catch(warn("nudges"));
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
       rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays, quiet, friendversaries")),
@@ -240,6 +241,9 @@ const PARTS = {
     ]);
     // Choices still being saved are newer than what was just read.
     return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
+  async nudges() {
+    return { nudges: await rows<Nudge>(supabase.rpc("my_nudges")) };
   },
   async pastPlans() {
     return { pastPlans: await rows<PastPlan>(supabase.rpc("plans_to_check")) };
@@ -529,7 +533,7 @@ export function liveFriends(s: LiveState): Person[] {
 
 export async function sendMessage(text: string, replyToId = 0) {
   if (!state.group) throw new Error("Open a chat first.");
-  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed");
+  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed", "nudges"); // getting in touch settles a nudge
 }
 
 export const sendFriendRequest = (toId: number) => act("send_friend_request", { to_id: toId }, "social");
