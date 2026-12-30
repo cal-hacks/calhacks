@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { AddToCalendar } from "../components/AddToCalendar";
+import { PlanLinks } from "../components/PlanLinks";
 import { BeeLogo } from "../components/ui";
 import { eventFor } from "../lib/calendar";
 import { APP_NAME } from "../lib/meta";
@@ -84,21 +85,23 @@ export function PlanPage() {
           </header>
           <div className="plan-card" role="group" aria-label="Options">
             {plan.options.map((o) => (
-              <button
-                key={o.id}
-                type="button"
-                className={`plan-option ${picked === o.id && open ? "voted" : ""} ${o.won ? "picked" : ""}`}
-                aria-pressed={picked === o.id}
-                disabled={!open}
-                onClick={() => {
-                  setPicked(o.id);
-                  setSaved(false);
-                }}
-              >
-                <span className="plan-label">{o.label}</span>
-                {o.detail && <span className="small muted">{o.detail}</span>}
-                <span className="plan-voters small muted">{o.votes === 1 ? "1 vote" : `${o.votes} votes`}</span>
-              </button>
+              <div key={o.id} className="plan-choice">
+                <button
+                  type="button"
+                  className={`plan-option ${picked === o.id && open ? "voted" : ""} ${o.won ? "picked" : ""}`}
+                  aria-pressed={picked === o.id}
+                  disabled={!open}
+                  onClick={() => {
+                    setPicked(o.id);
+                    setSaved(false);
+                  }}
+                >
+                  <span className="plan-label">{o.label}</span>
+                  {o.detail && <span className="small muted">{o.detail}</span>}
+                  <span className="plan-voters small muted">{o.votes === 1 ? "1 vote" : `${o.votes} votes`}</span>
+                </button>
+                {plan.status !== "cancelled" && <PlanLinks label={o.label} link={o.link} mapLink={o.map_link} />}
+              </div>
             ))}
           </div>
           {open && (
