@@ -78,6 +78,14 @@ export interface PlanVote {
   optionId: number;
 }
 
+/** A vote from someone without an account, through the plan's link. */
+export interface GuestVote {
+  id: number;
+  planId: number;
+  optionId: number;
+  name: string;
+}
+
 export interface LiveGoal {
   id: number;
   friendId: number;

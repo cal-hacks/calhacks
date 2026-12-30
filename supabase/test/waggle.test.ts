@@ -30,12 +30,12 @@ describe('privacy', () => {
     expect(open).toEqual([]);
   });
 
-  test('signed-out callers can read and call nothing', async () => {
+  test('signed-out callers can read nothing, and call only the shared plan page', async () => {
     for (const { tablename } of await all("select tablename from pg_tables where schemaname = 'public'")) {
       await expect(as(signedOut, `select * from public.${tablename}`), tablename).rejects.toThrow(/permission denied/);
     }
-    const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute')");
-    expect(open).toEqual([]);
+    const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute') order by 1");
+    expect(open.map(f => f.proname)).toEqual(['shared_plan', 'vote_shared_plan']);
     const helpers = await all("select proname from pg_proc where pronamespace = 'app'::regnamespace and has_function_privilege('anon', oid, 'execute')");
     expect(helpers).toEqual([]);
   });
@@ -535,6 +535,95 @@ describe('plans', () => {
     await expect(call(nina.who, 'cancel_plan', { plan_id: id })).rejects.toThrow(/not in this plan/);
     await call(sam.who, 'cancel_plan', { plan_id: id });
     await expect(call(agent, 'confirm_plan', { plan_id: id, option_id: options[0].id })).rejects.toThrow(/cancelled/);
+  });
+});
+
+describe('a plan anyone can vote on', () => {
+  const key = (n: number) => String(n).padStart(32, '0');
+  const open = (token: string, guest = '', who: Who = signedOut) => call(who, 'shared_plan', { token, guest });
+  const vote = (token: string, n: number, option_id: number, name = `Guest ${n}`, who: Who = signedOut) =>
+    call(who, 'vote_shared_plan', { token, guest: key(n), name, option_id });
+  const make = async (p: Person = maya) => {
+    const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [
+      { label: 'Tacos', detail: "El Farolito · Everyone's free for 3h+; after Jordan's deadlines", startsAt: '2027-01-02T02:00:00Z' }, { label: 'Ramen' }] });
+    const [a, b] = (await all('select id from plan_option where plan_id = $1 order by id', [id])).map(o => o.id);
+    return { id, a, b, token: await call(p.who, 'share_plan', { plan_id: id }) };
+  };
+  const status = async (id: number) => (await all('select status from plan where id = $1', [id]))[0].status;
+
+  test('shows the plan and nothing about the chat or anyone’s calendar', async () => {
+    const { token, a, id } = await make();
+    await call(sam.who, 'vote_plan', { plan_id: id, option_id: a });
+    const page = await open(token);
+    expect(page).toEqual({ title: 'Dinner', status: 'open', from: 'Maya', chat: null, my_option: null, my_name: null, options: [
+      { id: a, label: 'Tacos', detail: 'El Farolito', starts_at: expect.stringContaining('2027-01-02'), won: false, votes: 1 },
+      { id: expect.any(Number), label: 'Ramen', detail: '', starts_at: null, won: false, votes: 0 }] });
+    expect((await open(token, '', maya.who)).chat).toBe(group);
+    expect(await open(key(1))).toBeNull();
+  });
+
+  test('a guest votes with just a name, and can change it', async () => {
+    const { token, a, b, id } = await make();
+    await vote(token, 1, a, ' Lee ');
+    await vote(token, 1, b, 'Lee');
+    expect(await open(token, key(1))).toMatchObject({ my_option: b, my_name: 'Lee', options: [{ votes: 0 }, { votes: 1 }] });
+    expect(await open(token, key(2))).toMatchObject({ my_option: null });
+    expect(await as(sam.who, 'select plan_id, option_id, name from guest_vote')).toEqual([{ plan_id: id, option_id: b, name: 'Lee' }]);
+    await expect(as(sam.who, 'select guest from guest_vote')).rejects.toThrow(/permission denied/);
+    expect(await as((await signUp('nina')).who, 'select id from guest_vote')).toEqual([]);
+    await expect(vote(token, 1, b, '  ')).rejects.toThrow(/name/);
+    await expect(vote(token, 1, 0)).rejects.toThrow(/no such option/);
+    await expect(vote(token, 1, a, 'Sam', sam.who)).rejects.toThrow(/in the chat/);
+  });
+
+  test('guests count, but can’t lock in a plan the chat isn’t for', async () => {
+    const members = (await all('select count(*)::int as n from membership where group_id = $1', [group]))[0].n;
+    expect(members).toBe(5);
+    const { token, a, id } = await make();
+    await call(maya.who, 'vote_plan', { plan_id: id, option_id: a });
+    for (let n = 1; n <= 8; n++) await vote(token, n, a);
+    expect(await status(id)).toBe('open'); // 9 of 13, but only one of the chat
+    await call(sam.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('open');
+    await call(jordan.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('confirmed');
+    expect((await open(token)).options[0]).toMatchObject({ won: true, votes: 11 });
+    await expect(vote(token, 9, a)).rejects.toThrow(/confirmed/);
+  });
+
+  test('guests who disagree raise the bar', async () => {
+    const { token, a, b, id } = await make();
+    for (let n = 1; n <= 2; n++) await vote(token, n, b);
+    for (const p of [maya, sam, jordan]) await call(p.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('open'); // 3 of 7
+    await vote(token, 1, a);
+    expect(await status(id)).toBe('confirmed'); // 4 of 7
+  });
+
+  test('links are the chat’s to share, expire, and stop if the sharer leaves', async () => {
+    const nina = await signUp('nina');
+    const { token, a, id } = await make();
+    await expect(call(nina.who, 'share_plan', { plan_id: id })).rejects.toThrow(/no such plan/);
+    expect(await call(sam.who, 'share_plan', { plan_id: id })).toBe(token);
+    await call(sam.who, 'leave_group', { group_id: group });
+    expect(await open(token)).toBeNull();
+    expect(await call(maya.who, 'share_plan', { plan_id: id })).toBe(token);
+    await all('update app.plan_link set expires_at = now()');
+    expect(await open(token)).toBeNull();
+    await expect(vote(token, 1, a)).rejects.toThrow(/no longer works/);
+    expect(await call(maya.who, 'share_plan', { plan_id: id })).not.toBe(token);
+    await call(maya.who, 'cancel_plan', { plan_id: id });
+    await expect(call(maya.who, 'share_plan', { plan_id: id })).rejects.toThrow(/cancelled/);
+  });
+
+  test('the chat hears about a guest’s vote, and a plan takes 30 guests', async () => {
+    const { token, a, id } = await make();
+    await all('delete from realtime.messages');
+    await vote(token, 1, a);
+    expect((await all("select distinct payload ->> 'what' as what from realtime.messages")).map(r => r.what)).toEqual(['plans']);
+    await all("insert into guest_vote (plan_id, option_id, name, guest) select $1, $2, 'x', 'g' || n from generate_series(1, 29) n", [id, a]);
+    await expect(vote(token, 2, a)).rejects.toThrow(/all the guests/);
+    await vote(token, 1, a); // someone who already voted still can
   });
 });
 

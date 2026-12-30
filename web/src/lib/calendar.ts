@@ -19,17 +19,22 @@ const LENGTH_MS = 2 * 3600_000;
 export function planEvent(plan: Plan, options: PlanOption[], site: string, now = Date.now()): CalendarEvent | null {
   const won = options.find((o) => o.id === plan.confirmedOptionId);
   if (plan.status !== "confirmed" || !won?.startsAt) return null;
-  const end = new Date(won.startsAt.getTime() + LENGTH_MS);
+  return eventFor({ uid: String(plan.id), label: won.label, detail: won.detail, start: won.startsAt, link: `${site}/group?chat=${plan.groupId}` }, now);
+}
+
+/** A plan option as an event, or null once it's over. */
+export function eventFor(o: { uid: string; label: string; detail: string; start: Date; link: string }, now = Date.now()): CalendarEvent | null {
+  const end = new Date(o.start.getTime() + LENGTH_MS);
   if (end.getTime() < now) return null;
   // Labels read "What · when" and details "Where and why · who's free". The
   // calendar shows the time itself, and who was free doesn't matter by then.
-  const parts = won.label.split(" · ");
-  const notes = won.detail.split(" · ").filter((p) => !/^(Everyone's free|Evening or weekend)/.test(p)).join(" · ");
+  const parts = o.label.split(" · ");
+  const notes = o.detail.split(" · ").filter((p) => !/^(Everyone's free|Evening or weekend)/.test(p)).join(" · ");
   return {
-    uid: `plan-${plan.id}@waggle`,
-    title: parts.length > 1 ? parts.slice(0, -1).join(" · ") : won.label,
-    details: [notes, `Planned on Waggle: ${site}/group?chat=${plan.groupId}`].filter(Boolean).join("\n\n"),
-    start: won.startsAt,
+    uid: `plan-${o.uid}@waggle`,
+    title: parts.length > 1 ? parts.slice(0, -1).join(" · ") : o.label,
+    details: [notes, `Planned on Waggle: ${o.link}`].filter(Boolean).join("\n\n"),
+    start: o.start,
     end,
   };
 }

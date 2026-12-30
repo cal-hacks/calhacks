@@ -9,6 +9,7 @@ import {
   type FriendGroup,
   type FriendSettings,
   type Friendship,
+  type GuestVote,
   type HiddenGoal,
   type Holiday,
   type LiveGoal,
@@ -64,6 +65,7 @@ export interface LiveState {
   plans: Plan[];
   options: PlanOption[];
   votes: PlanVote[];
+  guestVotes: GuestVote[];
   /** My own shared goals. */
   goals: LiveGoal[];
   myConsent: Consent[];
@@ -93,6 +95,7 @@ const EMPTY: LiveState = {
   plans: [],
   options: [],
   votes: [],
+  guestVotes: [],
   goals: [],
   myConsent: [],
   sharing: [],
@@ -195,12 +198,13 @@ const PARTS = {
     return { reactions: await rows<Reaction>(newest("reaction", "id, feed_item_id, friend_id, emoji", 1000)) };
   },
   async plans() {
-    const [plans, options, votes] = await Promise.all([
+    const [plans, options, votes, guestVotes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
       rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
+      rows<GuestVote>(newest("guest_vote", "id, plan_id, option_id, name", 1000)),
     ]);
-    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };
+    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse(), guestVotes: guestVotes.reverse() };
   },
   async me() {
     const [goals, myConsent, settings, sharing, hiddenGoals] = await Promise.all([
@@ -525,6 +529,9 @@ export const toggleReaction = (feedItemId: number, emoji: string) =>
   act("toggle_reaction", { feed_item_id: feedItemId, emoji }, "reactions");
 
 export const votePlan = (planId: number, optionId: number) => act("vote_plan", { plan_id: planId, option_id: optionId }, "plans");
+
+/** The token of a plan's link, which anyone can open and vote with (/plan/<token>). */
+export const sharePlan = (planId: number) => act<string>("share_plan", { plan_id: planId });
 
 /** Call off an open plan (anyone in the chat can), so a new one can be made. */
 export const cancelPlan = (planId: number) => act("cancel_plan", { plan_id: planId }, "plans");

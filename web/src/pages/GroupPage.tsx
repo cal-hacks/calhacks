@@ -19,13 +19,15 @@ import {
   type LiveState,
 } from "../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
-import { downloadIcs, googleCalendarUrl, planEvent } from "../lib/calendar";
+import { planEvent } from "../lib/calendar";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
 import { MuteButton } from "../components/Notifications";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
 import { PlusIcon } from "../components/icons";
+import { AddToCalendar } from "../components/AddToCalendar";
+import { SharePlan } from "../components/SharePlan";
 
 const REACTIONS = ["❤️", "🎉", "😂", "👏"];
 
@@ -388,6 +390,7 @@ function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveS
 function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
   const options = live.options.filter((o) => o.planId === plan.id).sort((a, b) => (a.id < b.id ? -1 : 1));
   const votes = live.votes.filter((v) => v.planId === plan.id);
+  const guests = live.guestVotes.filter((v) => v.planId === plan.id);
   const myVote = votes.find((v) => v.friendId === live.me?.id)?.optionId;
   const event = planEvent(plan, options, window.location.origin);
   const voters = (optionId: number) =>
@@ -415,17 +418,16 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
               {voters(o.id).map((name, i) => (
                 <Avatar key={i} name={name} size={26} />
               ))}
+              {guests.filter((g) => g.optionId === o.id).map((g) => (
+                <span key={`g${g.id}`} title={`${g.name} (guest)`}><Avatar name={g.name} size={26} pending /></span>
+              ))}
             </span>
           </button>
         );
       })}
-      {event && (
-        <div className="row-actions wrap">
-          <span className="small muted">Add to your calendar:</span>
-          <a className="btn btn-secondary btn-sm" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer">Google</a>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadIcs(event)}>Apple or other</button>
-        </div>
-      )}
+      {guests.length > 0 && <p className="small muted">Voted by link: {guests.map((g) => g.name).join(", ")}</p>}
+      {event && <AddToCalendar event={event} />}
+      {plan.status !== "cancelled" && <SharePlan plan={plan} />}
       {plan.status === "open" && (
         <div className="row-actions spread">
           <p className="small muted">Tap a time. It's confirmed when most of the group picks the same one.</p>
