@@ -13,6 +13,7 @@ class FakeDb:
     def __init__(self, **tables: list[dict]):
         self.tables = tables
         self.calls: list[tuple[str, dict]] = []
+        self.attempts: list[str] = []  # every action tried, refused ones too
         self.reject: str | None = None  # what every action is refused with
 
     def client(self) -> Db:
@@ -21,6 +22,7 @@ class FakeDb:
     def handler(self, request: httpx.Request) -> httpx.Response:
         name = request.url.path.rsplit("/", 1)[-1]
         if request.method == "POST":
+            self.attempts.append(name)
             if self.reject:
                 return httpx.Response(400, json={"code": "P0001", "message": self.reject})
             args = {k.removeprefix("p_"): v for k, v in json.loads(request.content).items()}

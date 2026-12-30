@@ -514,6 +514,31 @@ export async function createGroup(name: string, friendIds: number[]) {
 export const addGroupMember = (groupId: number, friendId: number) =>
   act("add_group_member", { group_id: groupId, friend_id: friendId }, "social");
 
+/** What an invite link offers, as the database words it (see_invite). */
+export interface Invite {
+  name: string;
+  avatar: string;
+  /** Null if the link only makes you friends. */
+  group_name: string | null;
+  people: number | null;
+  /** I shared this link myself. */
+  mine: boolean;
+  /** I already have everything it offers. */
+  joined: boolean;
+}
+
+/** The token of my invite link: to a group, or just to be friends. */
+export const createInvite = (groupId?: number) => act<string>("create_invite", { group_id: groupId ?? null });
+
+/** Turns off every invite link I've shared. */
+export const stopInvites = () => act("stop_invites", {});
+
+/** Who an invite is from and to what; null if it no longer works. */
+export const seeInvite = (token: string) => act<Invite | null>("see_invite", { token });
+
+/** Says yes to an invite. Returns the chat to open. */
+export const acceptInvite = (token: string) => act<number>("accept_invite", { token }, "social");
+
 export async function leaveGroup(groupId: number) {
   await act("leave_group", { group_id: groupId }, "social");
   openChat(null);

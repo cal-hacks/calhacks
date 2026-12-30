@@ -21,6 +21,7 @@ import {
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
+import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
@@ -35,6 +36,7 @@ const KIND_LABEL: Record<string, string> = {
   roast: "Roast (opted in)",
   plan_proposal: "Plan",
   plan_locked: "Plan locked in",
+  note: "Note",
 };
 
 function timeLabel(item: { createdAt: Date }) {
@@ -184,9 +186,9 @@ function AddMembers({ live, group }: { live: LiveState; group: FriendGroup }) {
   const [error, setError] = useState<string | null>(null);
   const inChat = new Set(live.members.filter((m) => m.groupId === group.id).map((m) => m.friendId));
   const candidates = liveFriends(live).filter((f) => !inChat.has(f.id));
-  if (candidates.length === 0) return <p className="small muted">All your friends are already here.</p>;
   return (
     <div className="stack-sm">
+      {candidates.length === 0 && <p className="small muted">All your friends are already here.</p>}
       <div className="chips">
         {candidates.map((f) => (
           <button
@@ -199,6 +201,7 @@ function AddMembers({ live, group }: { live: LiveState; group: FriendGroup }) {
           </button>
         ))}
       </div>
+      <InviteButton group={group} />
       {error && <p className="form-error">{error}</p>}
     </div>
   );

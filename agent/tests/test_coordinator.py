@@ -112,8 +112,25 @@ async def test_a_new_request_replaces_an_open_plan():
     db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}, {"id": 4, "group_id": 7, "status": "confirmed"}])
     block = [(at(0, 23), at(1, 2))]
     await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
-    assert [name for name, _ in db.calls] == ["cancel_plan", "propose_plan"]
-    assert db.calls[0][1] == {"plan_id": 5}
+    assert [name for name, _ in db.calls] == ["propose_plan", "cancel_plan"]
+    assert db.calls[1][1] == {"plan_id": 5}
+
+
+async def test_an_open_plan_survives_when_no_time_suits_everyone():
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}])
+    maya, sam = [(at(0, 22), at(1, 2))], [(at(2, 22), at(3, 2))]
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=maya), FriendUpdate(SAM, free_blocks=sam)])
+    assert [name for name, _ in db.calls] == ["post_feed_item"]
+    assert "still open for votes" in text
+
+
+async def test_an_open_plan_survives_when_the_new_one_is_refused():
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}])
+    db.reject = "no such group"
+    block = [(at(0, 23), at(1, 2))]
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
+    assert "couldn't post" in text
+    assert db.attempts == ["propose_plan"]
 
 
 async def test_propose_prefers_times_after_a_heavy_week():
