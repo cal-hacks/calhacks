@@ -116,6 +116,8 @@ export interface DB {
   sharing?: OldSharing[];
   goals: Goal[];
   logs: GoalLog[];
+  /** By user: goals and logs changed here but not saved to their account yet (goalSync.ts). */
+  unsaved?: Record<Id, { goals: Id[]; logs: Id[] }>;
   chats?: Chat[];
   session: { userId: Id | null };
   version: number;

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useDB } from "../lib/db";
 import { ApiError, createGoal, currentUser, deleteGoal, logProgress, permissionsOf, updateGoal } from "../lib/api";
 import { CATEGORIES, GOAL_TEMPLATES, PERIODS, SOURCES, type GoalTemplate } from "../lib/meta";
+import { goalsSaved } from "../lib/goalSync";
 import { currentProgress, formatAmount, streak } from "../lib/goals";
 import { PERIOD_NOUN } from "../lib/dates";
 import type { DB, Goal, GoalPeriod, Permissions, TrackingSource } from "../lib/types";
@@ -49,6 +50,13 @@ export function GoalsPage() {
         <div>
           <h1>Goals</h1>
           <p className="muted">Set goals for the day, week, month or year. Your agent tracks them and can share wins with friends you choose.</p>
+          {goals.length > 0 && (
+            <p className="muted small" role="status">
+              {goalsSaved(db, me.id)
+                ? "✓ Saved to your account, so you'll see these goals wherever you sign in."
+                : "Not saved to your account yet. Stay online with Waggle open for a moment."}
+            </p>
+          )}
         </div>
         {editing === null && (
           <button className="btn btn-primary" onClick={() => { setTemplate(BLANK); setEditing("new"); }}>+ New goal</button>

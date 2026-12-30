@@ -58,8 +58,9 @@ async def test_search_json_resumes_a_paused_turn_and_reads_the_final_text():
         message([RESULT, {"type": "text", "text": '{"title": "Movie night 🎬", "options": []}'}]),
     ])
     assert await llm.search_json("system", "plan something") == {"title": "Movie night 🎬", "options": []}
+    assert (llm.last_queries, llm.last_links) == (["new movies"], ["https://example.com"])
     first, second = requests
-    assert first["tools"] == [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}]
+    assert first["tools"] == [{"type": "web_search_20260209", "name": "web_search", "allowed_callers": ["direct"], "max_uses": 3}]
     assert "output_config" in first and "format" not in first["output_config"]
     # The paused turn goes back as is, with no extra "continue" message.
     assert [m["role"] for m in second["messages"]] == ["user", "assistant"]

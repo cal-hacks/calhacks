@@ -33,7 +33,7 @@ export function as(who: Who, sql: string, params: unknown[] = []): Promise<Row[]
 export async function call(who: Who, action: string, args: Row = {}) {
   const names = Object.keys(args);
   const list = names.map((n, i) => `p_${n} => $${i + 1}`).join(', ');
-  const values = names.map(n => (n === 'options' || n === 'blocks' ? JSON.stringify(args[n]) : args[n]));
+  const values = names.map(n => (['options', 'blocks', 'goals', 'logs'].includes(n) ? JSON.stringify(args[n]) : args[n]));
   const [row] = await as(who, `select * from public.${action}(${list})`, values);
   return row?.[action];
 }
