@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert, Pressable, Share, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useDB } from "../../lib/db";
-import { useLive } from "../../lib/live";
+import { liveFriendId, useLive } from "../../lib/live";
 import {
   acceptFriendRequest,
   currentUser,
@@ -13,11 +13,11 @@ import {
   searchUsers,
   sendFriendRequest,
   setPermissions,
-  sharingWith,
   type ContactEntry,
 } from "../../lib/api";
 import { parseContactsText, readContacts } from "../../lib/integrations";
-import { APP_NAME, FREQUENCIES, SHARE_CATEGORIES } from "../../lib/meta";
+import { APP_NAME } from "../../lib/meta";
+import { sharingSummary, sharingWith } from "../../lib/sharing";
 import type { DB, User } from "../../lib/types";
 import { Avatar, Button, Card, Eyebrow, H2, Input, Pill, Row, Screen, Txt } from "../../components/ui";
 import { Steps } from "../../components/Steps";
@@ -42,7 +42,7 @@ export default function FriendsScreen() {
   const userById = (id: string) => db.users.find((u) => u.id === id);
 
   return (
-    <Screen title="Friends" subtitle={`Connect with friends on ${APP_NAME} and choose how often, and what, your agent shares with each.`}>
+    <Screen title="Friends" subtitle={`Connect with friends on ${APP_NAME} and choose what your agent shares with each, and how often.`}>
       {welcome === "1" && (
         <Card style={{ backgroundColor: c.accentSoft, borderColor: c.accentSoft }}>
           <Steps current={2} />
@@ -92,7 +92,7 @@ export default function FriendsScreen() {
           <Txt muted center>No connections yet. Search for a username above or link your contacts to find friends already on {APP_NAME}.</Txt>
         </Card>
       ) : (
-        friends.map((f) => <FriendSummary key={f.id} db={db} me={me} friend={f} />)
+        friends.map((f) => <FriendSummary key={f.id} friend={f} />)
       )}
     </Screen>
   );
@@ -208,12 +208,10 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
   );
 }
 
-function FriendSummary({ db, me, friend }: { db: DB; me: User; friend: User }) {
+function FriendSummary({ friend }: { friend: User }) {
   const c = useColors();
-  const prefs = sharingWith(db, me.id, friend.id);
-  const freq = FREQUENCIES.find((f) => f.key === prefs.frequency)!;
-  const enabled = SHARE_CATEGORIES.filter((x) => prefs.categories[x.key]);
-  const summary = prefs.frequency === "paused" ? "Paused: nothing is shared" : `${freq.label} · ${enabled.length ? enabled.map((x) => x.label).join(", ") : "nothing selected"}`;
+  const live = useLive();
+  const summary = sharingSummary(sharingWith(live, liveFriendId(friend.id)!)); // friends are always on the server
 
   return (
     <Pressable

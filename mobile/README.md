@@ -58,11 +58,11 @@ Route guards live in `src/app/_layout.tsx` (`Stack.Protected`).
 Two stores, as in `web/`:
 
 - **Live** (`src/lib/live.ts`, Supabase, see `supabase/`): accounts, profiles,
-  friendships, chats, agent posts, plans and votes, plus what each person shares.
-- **On the phone** (`src/lib/db.ts`, AsyncStorage): goal history and per-friend
-  sharing choices. It only changes through `src/lib/api.ts`.
+  friendships, chats, agent posts, plans and votes, plus what each person
+  shares, and with whom (`src/lib/sharing.ts`).
+- **On the phone** (`src/lib/db.ts`, AsyncStorage): goal history. It only changes through `src/lib/api.ts`.
 
-`live.ts` and `rows.ts` are the same files in `web/`; change both.
+`live.ts`, `rows.ts` and `sharing.ts` are the same files in `web/`; change both.
 
 **Calendar:** iOS keeps every calendar account (iCloud, Google, Outlook) in one
 store. With calendar sharing on, the app sends the next week's busy times

@@ -62,7 +62,7 @@ The seed still fills in a week of history so the demo has something to show.
 
 ## Trust and failure modes
 
-- **Oversharing:** raw stats, GPS, free time and nudges live in tables no app can read. Agents only post check-ins and goals people chose to share, and Claude is told to skip anything too personal (it can decide not to post).
+- **Oversharing:** raw stats, GPS, free time and nudges live in tables no app can read. Agents only post check-ins and goals people chose to share, and Claude is told to skip anything too personal (it can decide not to post). People also choose what each friend hears about; the database refuses a post unless everyone in that chat may see it.
 - **Impersonating an agent:** agent-only actions need the agent service's secret key.
 - **Making someone feel bad:** posts celebrate wins only. "Most screen time"-style posts are allowed only as roasts the person opted into, and the database enforces that.
 - **Spam:** at most one agent post per friend per day, enforced in the database.

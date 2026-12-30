@@ -1,5 +1,5 @@
 import { getDB, mutate, newId } from "./db";
-import { defaultPermissions, defaultSharing, sampleGoalsFor } from "./seed";
+import { defaultPermissions, sampleGoalsFor } from "./seed";
 import { today } from "./dates";
 import { currentProgress } from "./goals";
 import { celebrate } from "./celebrate";
@@ -12,12 +12,11 @@ import type {
   GoalLog,
   Id,
   Permissions,
-  SharingPrefs,
   User,
 } from "./types";
 
 // Everything the UI can do. Actions that other people should see go to the
-// server (live.ts); goal history and per-friend choices stay on this device.
+// server (live.ts); goal history stays on this device.
 
 export class ApiError extends Error {}
 
@@ -141,9 +140,9 @@ function requireUser(): User {
 }
 
 /** Push shared goals and this period's progress; `dropped` names ones to take off the server. */
-function pushGoals(...dropped: string[]) {
+function pushGoals(dropped: string[] = [], renamed?: { from: string; to: string }) {
   const db = getDB();
-  if (db.session.userId) live.syncGoals(db.session.userId, db.goals, db.logs, dropped);
+  if (db.session.userId) live.syncGoals(db.session.userId, db.goals, db.logs, dropped, renamed);
 }
 
 /** Apply a change to one goal's logs; confetti if it just reached its target this period. */
@@ -180,7 +179,7 @@ export async function deleteAccount() {
     users: db.users.filter((u) => u.id !== id),
     permissions: db.permissions.filter((p) => p.userId !== id),
     connections: db.connections.filter((c) => c.fromId !== id && c.toId !== id),
-    sharing: db.sharing.filter((s) => s.ownerId !== id && s.friendId !== id),
+    sharing: db.sharing?.filter((s) => s.ownerId !== id),
     goals: db.goals.filter((g) => g.userId !== id),
     logs: db.logs.filter((l) => l.userId !== id),
     chats: db.chats?.filter((c) => c.userId !== id),
@@ -245,32 +244,7 @@ export async function acceptFriendRequest(connectionId: Id) {
 
 /** Decline, cancel or unfriend. */
 export async function removeConnection(friendId: Id) {
-  const me = requireUser().id;
   await live.removeFriend(liveId(friendId));
-  mutate((db) => ({
-    ...db,
-    sharing: db.sharing.filter(
-      (s) => !((s.ownerId === me && s.friendId === friendId) || (s.ownerId === friendId && s.friendId === me)),
-    ),
-  }));
-}
-
-export function setSharing(friendId: Id, patch: Partial<Omit<SharingPrefs, "ownerId" | "friendId">>) {
-  const me = requireUser().id;
-  mutate((db) => {
-    const current = db.sharing.find((s) => s.ownerId === me && s.friendId === friendId) ?? defaultSharing(me, friendId);
-    const next = { ...current, ...patch };
-    return {
-      ...db,
-      sharing: [...db.sharing.filter((s) => !(s.ownerId === me && s.friendId === friendId)), next],
-    };
-  });
-}
-
-/** Apply the same prefs to every friend (the "apply to all" shortcut). */
-export function setSharingForAll(prefs: Pick<SharingPrefs, "frequency" | "categories">) {
-  const me = requireUser().id;
-  for (const f of friendsOf(getDB(), me)) setSharing(f.id, prefs);
 }
 
 export interface ContactEntry {
@@ -326,7 +300,9 @@ const goalTitle = (id: Id) => getDB().goals.find((g) => g.id === id)?.title.trim
 export function updateGoal(id: Id, patch: Partial<Goal>) {
   const before = goalTitle(id);
   mutate((db) => ({ ...db, goals: db.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) }));
-  pushGoals(before); // if it was renamed or stopped being shared
+  const after = goalTitle(id);
+  // Dropped if it stopped being shared; kept under its new name if renamed.
+  pushGoals([before], before === after ? undefined : { from: before, to: after });
 }
 
 export function deleteGoal(id: Id) {
@@ -336,7 +312,7 @@ export function deleteGoal(id: Id) {
     goals: db.goals.filter((g) => g.id !== id),
     logs: db.logs.filter((l) => l.goalId !== id),
   }));
-  pushGoals(title);
+  pushGoals([title]);
 }
 
 export function logProgress(goalId: Id, amount: number, date = today(), note?: string): GoalLog {
@@ -396,8 +372,4 @@ export function relationship(db: DB, me: Id, other: Id): "friends" | "outgoing" 
   if (!c) return "none";
   if (c.status === "accepted") return "friends";
   return c.fromId === me ? "outgoing" : "incoming";
-}
-
-export function sharingWith(db: DB, me: Id, friendId: Id): SharingPrefs {
-  return db.sharing.find((s) => s.ownerId === me && s.friendId === friendId) ?? defaultSharing(me, friendId);
 }

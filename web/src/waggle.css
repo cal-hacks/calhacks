@@ -89,6 +89,7 @@
   display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
   background: var(--honey-soft); border: 2px solid var(--ink); border-radius: 16px;
 }
+.post-text { white-space: pre-line; } /* weekly recaps are lists */
 .agent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .reactions { display: flex; gap: 4px; flex-wrap: wrap; }
 .reaction {

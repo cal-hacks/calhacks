@@ -31,12 +31,12 @@ Two stores:
 
 - **Live** (`src/lib/live.ts`, Supabase, see `supabase/`): accounts, profiles,
   friendships, chats, agent posts, plans and votes, plus what each person shares
-  (shared goals with this period's progress, consent, roast opt-in).
-- **Local** (`src/lib/db.ts`, localStorage): goal history and per-friend sharing
-  choices, which don't follow you to another device yet. It only changes through
-  `src/lib/api.ts`, which also pushes what friends should see.
+  (shared goals with this period's progress, consent, roast opt-in, and the
+  choices for each friend in `src/lib/sharing.ts`).
+- **Local** (`src/lib/db.ts`, localStorage): goal history, which doesn't follow
+  you to another device yet. It only changes through `src/lib/api.ts`, which also pushes what friends should see.
 
-`live.ts` and `rows.ts` are the same files in `mobile/`; change both.
+`live.ts`, `rows.ts` and `sharing.ts` are the same files in `mobile/`; change both.
 
 ## Env
 

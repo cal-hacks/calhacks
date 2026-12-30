@@ -313,7 +313,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
           <span className="pill pill-on">{kind}</span>
           <span className="small muted">{timeLabel(item)}</span>
         </div>
-        <p>{item.text}</p>
+        <p className="post-text">{item.text}</p>
         {plan && <PlanCard plan={plan} live={live} />}
         <Reactions item={item} reactions={reactions} meId={live.me?.id} />
       </article>

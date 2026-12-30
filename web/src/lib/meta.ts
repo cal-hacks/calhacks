@@ -1,25 +1,6 @@
-import type { CalendarProvider, GoalCategory, GoalPeriod, ShareCategory, TrackingSource, UpdateFrequency } from "./types";
+import type { CalendarProvider, GoalCategory, GoalPeriod, TrackingSource } from "./types";
 
 export const APP_NAME = "Waggle";
-
-export const SHARE_CATEGORIES: { key: ShareCategory; label: string; icon: string; hint: string }[] = [
-  { key: "checkins", label: "Check-ins", icon: "💬", hint: "Things you post, like “hit my goal 🎉”" },
-  { key: "goals", label: "Goal wins", icon: "🏆", hint: "When you hit a goal you've marked shareable" },
-  { key: "availability", label: "Free time", icon: "🗓️", hint: "Free/busy only, never event details" },
-  { key: "photos", label: "Photos", icon: "📸", hint: "Photos you upload and choose to share" },
-  { key: "places", label: "Places", icon: "📍", hint: "City-level spots, like “weirdest place of the week”" },
-  { key: "fitness", label: "Fitness", icon: "🏃", hint: "Runs, workouts and step milestones" },
-  { key: "sleep", label: "Sleep", icon: "🌙", hint: "Only playful highlights, like “night owl of the week”" },
-  { key: "screenTime", label: "Screen time", icon: "📱", hint: "Only wins, unless you allow roasts" },
-];
-
-export const FREQUENCIES: { key: UpdateFrequency; label: string; hint: string }[] = [
-  { key: "realtime", label: "As it happens", hint: "Up to one highlight a day" },
-  { key: "daily", label: "Daily digest", hint: "One roundup each evening" },
-  { key: "weekly", label: "Weekly", hint: "Sunday recap" },
-  { key: "monthly", label: "Monthly", hint: "First of the month" },
-  { key: "paused", label: "Paused", hint: "Nothing gets shared" },
-];
 
 export const CALENDAR_PROVIDERS: { key: CalendarProvider; label: string; icon: string }[] = [
   { key: "google", label: "Google Calendar", icon: "🟦" },

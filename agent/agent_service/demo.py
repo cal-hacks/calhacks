@@ -46,7 +46,7 @@ async def reset(plan: bool = False) -> None:
         print("No ANTHROPIC_API_KEY: the plan uses the plain fallback ideas.")
     members = await group_friends(db, group)
     since = datetime.now(UTC) - LOOKBACK
-    updates = [await friend_update(db, f, since) for f in members]
+    updates = [await friend_update(db, f, since, group) for f in members]
     print("Asking Claude for plan ideas (web search; about a minute)…")
     print(await propose(db, group, updates, llm=Llm(settings.anthropic_api_key, login=settings.claude_login)))
 

@@ -119,7 +119,7 @@ async def propose(
     note = ""
     unknown = [u.friend.name.split()[0] for u in updates if not u.free_blocks]
     if unknown and not guessing:
-        note += f"; {' and '.join(unknown)} not sharing a calendar"
+        note += f"; not checked against {' and '.join(unknown)}'s calendar"
     if busy and after:
         names = " and ".join(f.name.split()[0] for f, _ in busy)
         note += f"; after {names}'s deadlines"
