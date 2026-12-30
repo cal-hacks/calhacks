@@ -14,17 +14,17 @@ import asyncio
 import httpx
 
 from .config import load_settings
-from .fetch_agents import coordinator_agent, friend_agent, load_group
+from .fetch_agents import coordinator_agent, friend_agent, load_cast
 from .llm import Llm
-from .stdb import StdbClient
+from .db import Db
 
 
 def agent_addresses(settings, loop) -> list[tuple[str, str]]:
     """(label, address) for each agent, built the same way fetch_agents does."""
-    _, friends = loop.run_until_complete(load_group(settings))
-    stdb = StdbClient(settings.stdb_uri, settings.stdb_db, settings.stdb_token)
-    friends_agents = [friend_agent(f, settings.fetch_agent_seed, stdb) for f in friends]
-    coordinator = coordinator_agent(settings.fetch_agent_seed, stdb, Llm(""), 0, [])
+    friends = loop.run_until_complete(load_cast(settings))
+    db = Db(settings.supabase_url, settings.supabase_secret_key)
+    friends_agents = [friend_agent(f, settings.fetch_agent_seed, db) for f in friends]
+    coordinator = coordinator_agent(settings.fetch_agent_seed, db, Llm(""), [])
     return [("coordinator", coordinator.address)] + [
         (f"friend {f.name}", a.address) for f, a in zip(friends, friends_agents)
     ]

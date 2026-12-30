@@ -1,7 +1,8 @@
 import os
 
 # main.py reads settings at import; tests never reach a real database.
-os.environ.setdefault("SPACETIMEDB_TOKEN", "test-token")
+os.environ["SUPABASE_URL"] = "http://db"
+os.environ["SUPABASE_SECRET_KEY"] = "sb_secret_test"
 
 import pytest
 

@@ -1,45 +1,40 @@
 import { useSyncExternalStore } from "react";
-import { DbConnection } from "../module_bindings";
-import type {
-  Checkin,
-  Consent,
-  FeedItem,
-  Friend,
-  FriendGroup,
-  FriendSettings,
-  Friendship,
-  Goal as LiveGoal,
-  Membership,
-  Photo,
-  Plan,
-  PlanOption,
-  PlanVote,
-  Reaction,
-} from "../module_bindings/types";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import {
+  fromRow,
+  type AgentEvent,
+  type Consent,
+  type FeedItem,
+  type Friend,
+  type FriendGroup,
+  type FriendSettings,
+  type Friendship,
+  type LiveGoal,
+  type Membership,
+  type Person,
+  type Plan,
+  type PlanOption,
+  type PlanVote,
+  type Reaction,
+} from "./rows";
 import type { Connection, Goal, GoalLog, Permissions, User } from "./types";
 import { mutate } from "./db";
 import { currentProgress } from "./goals";
 import { celebrate } from "./celebrate";
 import { randomSalt, sha256 } from "./hash";
+import { onForeground, storage, supabase } from "./supabase";
 
 // The shared, live side of Waggle: who's signed up, friendships, chats (1:1
 // and groups), agent posts, plans and whatever each friend chose to share. It
-// runs on the SpacetimeDB module in server/. Accounts and goal history stay in
-// db.ts; the sync* functions push the parts other people (and their agents)
-// should see. Other people and friendships are mirrored into db.ts as users
-// with a remoteId and connections, so the Friends pages read them as before.
-
-// Default: SpacetimeDB on the machine serving this page, so phones opening
-// the Mac's LAN URL reach the Mac rather than themselves.
-const URI = import.meta.env.VITE_SPACETIMEDB_URI || `ws://${location.hostname}:3000`;
-const DB_NAME = import.meta.env.VITE_SPACETIMEDB_DB || "calhacks";
-/** Seeded people and the claim codes of their seeded group members. */
-const CLAIM_CODES: Record<string, string> = {
-  u_demo: "RILEY-1",
-  u_maya: "MAYA-1",
-  u_sam: "SAM-1",
-  u_jordan: "JORDAN-1",
-};
+// lives in Supabase (supabase/migrations). Goal history and per-friend sharing
+// choices are still only on this device, in db.ts; the sync* functions push
+// the parts other people (and their agents) should see. Other people and
+// friendships are mirrored into db.ts as users with a remoteId and
+// connections, so the Friends pages read them like everything else.
+//
+// How updates arrive: the database sends "something changed: feed" to each
+// person's own private channel, and we read that part again under our normal
+// permissions. Keep this file the same in web/ and mobile/.
 
 export type LiveStatus = "offline" | "connecting" | "joining" | "ready" | "error";
 
@@ -49,24 +44,22 @@ export interface LiveState {
   me?: Friend;
   /** Every chat I'm in: 1:1s with friends and groups. */
   groups: FriendGroup[];
-  /** The open chat, if any; `feed` and `plans` are this chat's. */
+  /** The open chat, if any; `feed` is this chat's. */
   group?: FriendGroup;
-  /** Everyone signed up (public profiles). */
-  friends: Friend[];
+  /** Everyone signed up. City and time zone are blank unless we're friends. */
+  friends: Person[];
   friendships: Friendship[];
   /** Memberships of every chat I'm in. */
   members: Membership[];
   feed: FeedItem[];
-  /** Items in all my chats, for chat-list previews. */
+  /** Recent items in all my chats, for chat-list previews. */
   allFeed: FeedItem[];
-
   reactions: Reaction[];
   plans: Plan[];
   options: PlanOption[];
   votes: PlanVote[];
+  /** My own shared goals. */
   goals: LiveGoal[];
-  checkins: Checkin[];
-  photos: Photo[];
   myConsent: Consent[];
   mySettings?: FriendSettings;
 }
@@ -84,35 +77,31 @@ const EMPTY: LiveState = {
   options: [],
   votes: [],
   goals: [],
-  checkins: [],
-  photos: [],
   myConsent: [],
 };
 
 let state: LiveState = EMPTY;
-let conn: DbConnection | null = null;
 let connectedUserId: string | null = null;
-let openGroupId: bigint | null = null;
+let channel: RealtimeChannel | null = null;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let openGroupId: number | null = null;
 // Newest feed item id seen once the first load finished; null until then, so
 // history doesn't set off confetti.
-let feedSeen: bigint | null = null;
+let feedSeen: number | null = null;
 
-const maxId = (rows: Iterable<{ id: bigint }>) => {
-  let m = 0n;
-  for (const r of rows) if (r.id > m) m = r.id;
-  return m;
-};
+const maxId = (rows: { id: number }[]) => rows.reduce((m, r) => Math.max(m, r.id), 0);
 
 /** A friend's goal win that just arrived (not history): confetti, once per batch. */
-function celebrateNewWins(feed: FeedItem[], me: Friend | undefined, friends: Friend[]) {
+function celebrateNewWins(feed: FeedItem[], me: Friend | undefined, friends: Person[]) {
   if (feedSeen === null) return;
   const seen = feedSeen;
   const win = feed.find((f) => f.id > seen && f.kind === "goal_hit" && f.createdBy === "agent" && f.friendId !== me?.id);
-  feedSeen = maxId(feed) > seen ? maxId(feed) : seen;
+  feedSeen = Math.max(maxId(feed), seen);
   if (!win) return;
   const who = friends.find((f) => f.id === win.friendId)?.name.split(" ")[0] ?? "A friend";
   celebrate({ title: `${who} reached a goal! 🎉`, detail: win.text });
 }
+
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<LiveState>) {
@@ -120,187 +109,231 @@ function set(patch: Partial<LiveState>) {
   listeners.forEach((l) => l());
 }
 
-const byCreated = <T extends { createdAt: { toDate(): Date } }>(a: T, b: T) =>
-  a.createdAt.toDate().getTime() - b.createdAt.toDate().getTime();
+function message(e: unknown): string {
+  const text = e instanceof Error ? e.message : String(e);
+  return /failed to fetch|network request failed|load failed|networkerror/i.test(text) ? "no connection" : text;
+}
 
-// Rebuild the snapshot after a burst of row events, not once per row.
-let refreshQueued = false;
-function queueRefresh() {
-  if (refreshQueued || !conn) return;
-  refreshQueued = true;
-  queueMicrotask(() => {
-    refreshQueued = false;
-    if (!conn) return;
-    const db = conn.db;
-    const me = [...db.myFriend.iter()][0];
-    const groups = [...db.myGroups.iter()];
-    const groupIds = new Set(groups.map((g) => g.id));
-    const allFeed = [...db.myFeed.iter()].sort(byCreated);
-    const friends = [...db.friend.iter()];
-    const friendships = [...db.myFriendships.iter()];
-    mirror(me, friends, friendships);
-    celebrateNewWins(allFeed, me, friends);
-    set({
-      me,
-      groups,
-      group: groups.find((g) => g.id === openGroupId),
-      friends,
-      friendships,
-      members: [...db.myMemberships.iter()],
-      feed: allFeed.filter((f) => f.groupId === openGroupId),
-      allFeed,
-      reactions: [...db.reaction.iter()],
-      plans: [...db.plan.iter()].filter((p) => groupIds.has(p.groupId)).sort(byCreated),
-      options: [...db.planOption.iter()],
-      votes: [...db.planVote.iter()],
-      goals: [...db.goal.iter()],
-      checkins: [...db.checkin.iter()].sort(byCreated),
-      photos: [...db.photo.iter()],
-      myConsent: [...db.myConsent.iter()],
-      mySettings: [...db.mySettings.iter()][0],
-    });
+// ---------- reading ----------
+
+type Answer = { data: unknown; error: { message: string } | null };
+
+async function rows<T>(query: PromiseLike<Answer>): Promise<T[]> {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => fromRow<T>(r));
+}
+
+async function rpc<T = void>(action: string, args: Record<string, unknown> = {}): Promise<T> {
+  const params = Object.fromEntries(Object.entries(args).map(([k, v]) => [`p_${k}`, v]));
+  const { data, error } = await supabase.rpc(action, params);
+  if (error) throw new Error(error.message);
+  return data as T;
+}
+
+const FEED = "id, group_id, friend_id, kind, text, created_by, reply_to_id, created_at";
+const FEED_LIMIT = 500;
+const CHAT_LIMIT = 200;
+// Messages sent at the same moment can land slightly out of order, so each
+// catch-up also looks a little behind the newest one we have.
+const OVERLAP = 30;
+
+const newest = (table: string, columns: string, limit: number) =>
+  supabase.from(table).select(columns).order("id", { ascending: false }).limit(limit);
+
+const openChatFeed = () =>
+  openGroupId === null ? Promise.resolve([]) : rows<FeedItem>(newest("feed_item", FEED, CHAT_LIMIT).eq("group_id", openGroupId));
+
+function merged(...lists: FeedItem[][]): FeedItem[] {
+  const byId = new Map(lists.flat().map((f) => [f.id, f]));
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+/** What can change, as the database names it (app.on_change), and how to read it again. */
+const PARTS = {
+  async social() {
+    const [me, friends, friendships, groups, members, recent, chat] = await Promise.all([
+      rows<Friend>(supabase.from("friend").select("id, username, name, city, timezone, avatar, onboarded")),
+      rows<Person>(supabase.rpc("people")),
+      rows<Friendship>(supabase.from("friendship").select("id, from_id, to_id, status, created_at")),
+      rows<FriendGroup>(supabase.from("friend_group").select("id, name, is_direct")),
+      rows<Membership>(supabase.from("membership").select("id, group_id, friend_id")),
+      rows<FeedItem>(newest("feed_item", FEED, FEED_LIMIT)),
+      openChatFeed(),
+    ]);
+    return { me: me[0], friends, friendships, groups, members, allFeed: merged(recent, chat) };
+  },
+  async feed() {
+    const query = supabase.from("feed_item").select(FEED).gt("id", maxId(state.allFeed) - OVERLAP).order("id").limit(FEED_LIMIT);
+    const fresh = await rows<FeedItem>(query);
+    return { allFeed: merged(state.allFeed, fresh) };
+  },
+  async reactions() {
+    return { reactions: await rows<Reaction>(newest("reaction", "id, feed_item_id, friend_id, emoji", 1000)) };
+  },
+  async plans() {
+    const [plans, options, votes] = await Promise.all([
+      rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail", 300)),
+      rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
+    ]);
+    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };
+  },
+  async me() {
+    const [goals, myConsent, settings] = await Promise.all([
+      rows<LiveGoal>(supabase.from("goal").select("id, friend_id, description, target, progress, status").order("id")),
+      rows<Consent>(supabase.from("consent").select("source, share_level")),
+      rows<FriendSettings>(supabase.from("friend_settings").select("roast_ok, check_on_me, trusted_friend_ids, nudge_preview")),
+    ]);
+    return { goals, myConsent, mySettings: settings[0] };
+  },
+} satisfies Record<string, () => Promise<Partial<LiveState>>>;
+
+type Part = keyof typeof PARTS;
+const ALL: Part[] = ["social", "reactions", "plans", "me"];
+
+// One read of a part at a time; a change during a read means one more after it.
+const reading = new Map<Part, Promise<void>>();
+const again = new Set<Part>();
+
+function reload(part: Part): Promise<void> {
+  const busy = reading.get(part);
+  if (busy) {
+    again.add(part);
+    return busy;
+  }
+  const userId = connectedUserId;
+  const run = (async () => {
+    try {
+      do {
+        again.delete(part);
+        const patch = await PARTS[part]();
+        if (connectedUserId !== userId) return; // signed out meanwhile
+        apply(patch);
+      } while (again.has(part));
+    } finally {
+      reading.delete(part);
+      again.delete(part);
+    }
+  })();
+  reading.set(part, run);
+  return run;
+}
+
+function apply(patch: Partial<LiveState>) {
+  const next = { ...state, ...patch };
+  if (patch.allFeed) celebrateNewWins(next.allFeed, next.me, next.friends);
+  if (patch.friends) mirror(next.me, next.friends, next.friendships);
+  set({
+    ...patch,
+    group: next.groups.find((g) => g.id === openGroupId),
+    feed: next.allFeed.filter((f) => f.groupId === openGroupId),
   });
 }
 
-// Per server and database: a token from another server is refused there.
-const tokenKey = (userId: string) => `orbit.live.token.${URI}/${DB_NAME}.${userId}`;
+// ---------- connecting ----------
 
-function readToken(userId: string): string | undefined {
-  try {
-    return localStorage.getItem(tokenKey(userId)) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function saveToken(userId: string, token: string) {
-  try {
-    localStorage.setItem(tokenKey(userId), token);
-  } catch {
-    // Private mode: this tab still works, the link is just lost on reload.
-  }
-}
-
-function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
-/** Connect this Waggle account to the shared group. Safe to call on every render. */
+/** Connect the signed-in person. Safe to call on every render. */
 export function connectAs(user: User) {
   if (connectedUserId === user.id) return;
   disconnect();
   connectedUserId = user.id;
   set({ ...EMPTY, status: "connecting" });
-  build(user, readToken(user.id));
+  void join(user);
 }
 
-function forgetToken(userId: string) {
+async function join(user: User) {
+  const current = () => connectedUserId === user.id;
   try {
-    localStorage.removeItem(tokenKey(userId));
-  } catch {
-    // Storage blocked: nothing saved to forget.
+    const mine = await rows<Friend>(supabase.from("friend").select("id, onboarded"));
+    if (!current()) return;
+    let id = mine[0]?.id;
+    if (id === undefined) {
+      set({ status: "joining" });
+      id = await register(user);
+    }
+    await Promise.all(ALL.map(reload));
+    if (!current()) return;
+    feedSeen = maxId(state.allFeed);
+    set({ status: "ready", error: undefined });
+    await listen(id, current);
+  } catch (e) {
+    if (!current()) return;
+    set({ status: "error", error: `Can't reach Waggle (${message(e)}). Trying again…` });
+    clearTimeout(retry);
+    retry = setTimeout(() => void join(user), 4000);
   }
 }
 
-function build(user: User, token: string | undefined) {
-  conn = DbConnection.builder()
-    .withUri(URI)
-    .withDatabaseName(DB_NAME)
-    .withToken(token)
-    .onConnect((c, _identity, token) => {
-      saveToken(user.id, token);
-      for (const table of [
-        c.db.friend, c.db.myFriendships, c.db.myGroups, c.db.myMemberships, c.db.myFeed, c.db.reaction, c.db.plan,
-        c.db.planOption, c.db.planVote, c.db.goal, c.db.checkin, c.db.photo, c.db.myFriend, c.db.myConsent, c.db.mySettings,
-      ] as { onInsert(cb: () => void): void; onDelete(cb: () => void): void; onUpdate?(cb: () => void): void }[]) {
-        table.onInsert(queueRefresh);
-        table.onDelete(queueRefresh);
-        // Tables with a primary key report changes (a confirmed plan, new
-        // goal progress, a consent switch) as updates, not insert + delete.
-        table.onUpdate?.(queueRefresh);
-      }
-      c.subscriptionBuilder()
-        .onApplied(() => {
-          feedSeen = maxId(c.db.myFeed.iter());
-          queueRefresh();
-          void ensureMember(c, user);
-        })
-        .onError(() => set({ status: "error", error: "Couldn't load your chats." }))
-        .subscribe([
-          "SELECT * FROM friend", "SELECT * FROM my_friendships", "SELECT * FROM my_groups",
-          "SELECT * FROM my_memberships", "SELECT * FROM my_feed", "SELECT * FROM reaction", "SELECT * FROM plan",
-          "SELECT * FROM plan_option", "SELECT * FROM plan_vote", "SELECT * FROM goal",
-          "SELECT * FROM checkin", "SELECT * FROM photo", "SELECT * FROM my_friend", "SELECT * FROM my_consent",
-          "SELECT * FROM my_settings",
-        ]);
-    })
-    .onConnectError((_ctx, e) => {
-      // A saved token the server refuses (a reset, or another server's):
-      // start over without it. Demo people reclaim their seat on joining.
-      if (token && connectedUserId === user.id && /token|401/i.test(message(e))) {
-        forgetToken(user.id);
-        build(user, undefined);
-        return;
-      }
-      set({ status: "error", error: `Can't reach the server (${message(e)}).` });
-    })
-    .onDisconnect(() => {
-      if (conn) set({ status: "error", error: "Lost connection to the server." });
-    })
-    .build();
-}
-
-export function disconnect() {
-  const old = conn;
-  conn = null;
-  connectedUserId = null;
-  openGroupId = null;
-  feedSeen = null;
-  old?.disconnect();
-  set(EMPTY);
-}
-
-/** Seeded people claim their friend row; everyone else signs up as a new one. */
-async function ensureMember(c: DbConnection, user: User) {
-  const existing = [...c.db.myFriend.iter()][0];
-  if (existing) {
-    // Joined before usernames existed: take this account's username so friends can find it.
-    if (!existing.username) await c.reducers.setUsername({ username: user.username }).catch(warn("username"));
-    set({ status: "ready" });
-    return;
-  }
-  set({ status: "joining" });
-  try {
-    const code = CLAIM_CODES[user.id];
-    if (code) {
-      await c.reducers.claimFriend({ claimCode: code });
-    } else {
-      await c.reducers.register({
-        username: user.username,
+/** Signs up. Usernames come from the account's email, so add digits if it's taken. */
+async function register(user: User): Promise<number> {
+  for (let attempt = 0; ; attempt++) {
+    const suffix = attempt ? String(Math.floor(Math.random() * 10 ** Math.min(attempt + 1, 6))) : "";
+    try {
+      return await rpc<number>("register", {
+        username: user.username.slice(0, 24 - suffix.length) + suffix,
         name: user.displayName,
         city: user.city,
         timezone: user.timezone,
         avatar: user.avatar.emoji,
       });
+    } catch (e) {
+      if (attempt >= 5 || !/taken/.test(message(e))) throw e;
     }
-    set({ status: "ready" });
-  } catch (e) {
-    set({ status: "error", error: `Couldn't sign you up: ${message(e)}` });
   }
+}
+
+async function listen(friendId: number, current: () => boolean) {
+  await supabase.realtime.setAuth(); // private channels need the person's token
+  if (!current()) return;
+  channel = supabase
+    .channel(`friend:${friendId}`, { config: { private: true } })
+    .on("broadcast", { event: "changed" }, ({ payload }) => {
+      const what = payload?.what as string;
+      if (what === "agents") agentListeners.forEach((l) => l());
+      else if (what in PARTS) reload(what as Part).catch(warn(what));
+    })
+    .subscribe((status) => {
+      if (status !== "SUBSCRIBED") return;
+      // Anything from between the first load and now, or while we were
+      // disconnected, wasn't heard: read it all again.
+      refresh();
+    });
+}
+
+/** Reads everything again, e.g. after the phone slept. */
+function refresh() {
+  if (state.status !== "ready") return;
+  for (const part of ALL) reload(part).catch(warn(part));
+  agentListeners.forEach((l) => l());
+}
+onForeground(refresh);
+
+export function disconnect() {
+  clearTimeout(retry);
+  if (channel) void supabase.removeChannel(channel);
+  channel = null;
+  connectedUserId = null;
+  openGroupId = null;
+  feedSeen = null;
+  mirrored = "";
+  reading.clear();
+  again.clear();
+  set(EMPTY);
 }
 
 // ---------- people and friendships, mirrored into db.ts ----------
 
 const AVATAR_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#6250d6", "#e87ba4", "#008300", "#e34948", "#eda100"];
 
-export const remoteUserId = (friendId: bigint) => `f_${friendId}`;
+export const remoteUserId = (friendId: number) => `f_${friendId}`;
 
 /** The live friend id behind a mirrored user id (`f_12`), if it is one. */
-export function liveFriendId(userId: string): bigint | undefined {
-  return /^f_\d+$/.test(userId) ? BigInt(userId.slice(2)) : undefined;
+export function liveFriendId(userId: string): number | undefined {
+  return /^f_\d+$/.test(userId) ? Number(userId.slice(2)) : undefined;
 }
 
-function remoteUser(f: Friend): User {
+function remoteUser(f: Person): User {
   let h = 0;
   for (const ch of f.username) h = (h * 31 + ch.charCodeAt(0)) | 0;
   return {
@@ -321,51 +354,84 @@ function remoteUser(f: Friend): User {
 
 let mirrored = "";
 
-/** Other signed-up people become users, and my friendships become connections. */
-function mirror(me: Friend | undefined, friends: Friend[], friendships: Friendship[]) {
+/**
+ * Other signed-up people become users, and my friendships become connections.
+ * My own profile comes from the server too, so every device shows the same one.
+ */
+function mirror(me: Friend | undefined, friends: Person[], friendships: Friendship[]) {
   const localId = connectedUserId;
   if (!me || !localId) return;
-  const toLocal = (id: bigint) => (id === me.id ? localId : remoteUserId(id));
-  const users = friends.filter((f) => f.id !== me.id && f.username).map(remoteUser);
+  const toLocal = (id: number) => (id === me.id ? localId : remoteUserId(id));
+  const users = friends.filter((f) => f.id !== me.id).map(remoteUser);
   const connections: Connection[] = friendships.map((f) => ({
     id: `fs_${f.id}`,
     fromId: toLocal(f.fromId),
     toId: toLocal(f.toId),
     status: f.status === "accepted" ? "accepted" : "pending",
-    createdAt: f.createdAt.toDate().getTime(),
+    createdAt: f.createdAt.getTime(),
   }));
   // Skip the write (and the save) when nothing changed.
-  const key = JSON.stringify([localId, users, connections]);
+  const key = JSON.stringify([localId, me, users, connections]);
   if (key === mirrored) return;
   mirrored = key;
   mutate((db) => ({
     ...db,
-    users: [...db.users.filter((u) => !u.remoteId), ...users],
+    users: [
+      ...db.users
+        .filter((u) => !u.remoteId)
+        .map((u) =>
+          u.id !== localId
+            ? u
+            : {
+                ...u,
+                username: me.username,
+                displayName: me.name,
+                city: me.city,
+                timezone: me.timezone || u.timezone,
+                avatar: { ...u.avatar, emoji: me.avatar || u.avatar.emoji },
+                onboarded: u.onboarded || me.onboarded,
+              },
+        ),
+      ...users,
+    ],
     connections: [...db.connections.filter((c) => c.fromId !== localId && c.toId !== localId), ...connections],
   }));
 }
 
-function live(): DbConnection | null {
-  return conn && state.status === "ready" ? conn : null;
-}
-
 // ---------- actions (the group page calls these directly) ----------
 
+function requireLive() {
+  if (state.status !== "ready") throw new Error(state.error ?? "Not connected yet. Try again in a moment.");
+}
+
+/** Does something, then reads what it changed without waiting to hear about it. */
+async function act<T = void>(action: string, args: Record<string, unknown>, ...parts: Part[]): Promise<T> {
+  requireLive();
+  const result = await rpc<T>(action, args);
+  await Promise.all(parts.map((p) => reload(p).catch(warn(p))));
+  return result;
+}
+
 /** Open a chat (or go back to the list with null). */
-export function openChat(groupId: bigint | null) {
+export function openChat(groupId: number | null) {
   openGroupId = groupId;
-  queueRefresh();
+  apply({});
+  if (groupId === null) return;
+  // Its older messages may not be among the recent ones already here.
+  openChatFeed()
+    .then((chat) => openGroupId === groupId && apply({ allFeed: merged(state.allFeed, chat) }))
+    .catch(warn("chat"));
 }
 
 /** The 1:1 chat with a friend, by their live friend id. */
-export function directChatWith(friendId: bigint): FriendGroup | undefined {
+export function directChatWith(friendId: number): FriendGroup | undefined {
   const dmIds = new Set(state.groups.filter((g) => g.isDirect).map((g) => g.id));
   const m = state.members.find((x) => x.friendId === friendId && dmIds.has(x.groupId));
   return m && state.groups.find((g) => g.id === m.groupId);
 }
 
 /** Members of one of my chats, other than me. */
-export function chatMembers(s: LiveState, groupId: bigint): Friend[] {
+export function chatMembers(s: LiveState, groupId: number): Person[] {
   const ids = new Set(s.members.filter((m) => m.groupId === groupId).map((m) => m.friendId));
   return s.friends.filter((f) => ids.has(f.id) && f.id !== s.me?.id);
 }
@@ -377,7 +443,7 @@ export function chatTitle(s: LiveState, group: FriendGroup): string {
 }
 
 /** My accepted friends, as live friend rows. */
-export function liveFriends(s: LiveState): Friend[] {
+export function liveFriends(s: LiveState): Person[] {
   const me = s.me?.id;
   const ids = new Set(
     s.friendships.filter((f) => f.status === "accepted").map((f) => (f.fromId === me ? f.toId : f.fromId)),
@@ -385,69 +451,44 @@ export function liveFriends(s: LiveState): Friend[] {
   return s.friends.filter((f) => ids.has(f.id));
 }
 
-function requireLive(): DbConnection {
-  const c = live();
-  if (!c) throw new Error(state.error ?? "Not connected yet. Try again in a moment.");
-  return c;
-}
-
-export async function sendMessage(text: string, replyToId = 0n) {
+export async function sendMessage(text: string, replyToId = 0) {
   if (!state.group) throw new Error("Open a chat first.");
-  await requireLive().reducers.sendMessage({ groupId: state.group.id, text, replyToId });
+  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed");
 }
 
-export async function sendFriendRequest(toId: bigint) {
-  await requireLive().reducers.sendFriendRequest({ toId });
-}
+export const sendFriendRequest = (toId: number) => act("send_friend_request", { to_id: toId }, "social");
 
-export async function acceptFriendRequest(fromId: bigint) {
-  await requireLive().reducers.acceptFriendRequest({ fromId });
-}
+export const acceptFriendRequest = (fromId: number) => act("accept_friend_request", { from_id: fromId }, "social");
 
 /** Decline, cancel or unfriend. */
-export async function removeFriend(friendId: bigint) {
-  await requireLive().reducers.removeFriend({ friendId });
-}
+export const removeFriend = (friendId: number) => act("remove_friend", { friend_id: friendId }, "social");
 
 /** Make a group chat of friends and open it. */
-export async function createGroup(name: string, friendIds: bigint[]) {
-  const c = requireLive();
-  const before = new Set(state.groups.map((g) => g.id));
-  await c.reducers.createGroup({ name, friendIds });
-  const made = [...c.db.myGroups.iter()].find((g) => !g.isDirect && !before.has(g.id));
-  if (made) openChat(made.id);
+export async function createGroup(name: string, friendIds: number[]) {
+  openChat(await act<number>("create_group", { name, friend_ids: friendIds }, "social"));
 }
 
-export async function addGroupMember(groupId: bigint, friendId: bigint) {
-  await requireLive().reducers.addGroupMember({ groupId, friendId });
-}
+export const addGroupMember = (groupId: number, friendId: number) =>
+  act("add_group_member", { group_id: groupId, friend_id: friendId }, "social");
 
-export async function leaveGroup(groupId: bigint) {
-  await requireLive().reducers.leaveGroup({ groupId });
+export async function leaveGroup(groupId: number) {
+  await act("leave_group", { group_id: groupId }, "social");
   openChat(null);
 }
 
-export async function addCheckin(text: string) {
-  await live()?.reducers.addCheckin({ friendId: 0n, text });
-}
+export const addCheckin = (text: string) => act("add_checkin", { friend_id: 0, text });
 
-export async function toggleReaction(feedItemId: bigint, emoji: string) {
-  await live()?.reducers.toggleReaction({ feedItemId, emoji });
-}
+export const toggleReaction = (feedItemId: number, emoji: string) =>
+  act("toggle_reaction", { feed_item_id: feedItemId, emoji }, "reactions");
 
-export async function votePlan(planId: bigint, optionId: bigint) {
-  await live()?.reducers.votePlan({ planId, optionId, friendId: 0n });
-}
+export const votePlan = (planId: number, optionId: number) => act("vote_plan", { plan_id: planId, option_id: optionId }, "plans");
 
 /** Call off an open plan (anyone in the chat can), so a new one can be made. */
-export async function cancelPlan(planId: bigint) {
-  await live()?.reducers.cancelPlan({ planId });
-}
+export const cancelPlan = (planId: number) => act("cancel_plan", { plan_id: planId }, "plans");
 
 /** What a source may be used for: shared as highlights, planning only, or off. */
-export async function setConsent(source: string, shareLevel: "highlights" | "planning_only" | "off") {
-  await live()?.reducers.setConsent({ source, shareLevel });
-}
+export const setConsent = (source: string, shareLevel: Consent["shareLevel"]) =>
+  act("set_consent", { source, share_level: shareLevel }, "me");
 
 /** Turn a source on for planning if it's off (connecting it means "use it"); finer choices are kept. */
 export async function shareForPlanning(source: string) {
@@ -456,107 +497,130 @@ export async function shareForPlanning(source: string) {
 }
 
 /** Roast me, Check on me and who gets nudged. Other settings keep their current values. */
-export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolean; trustedFriendIds?: bigint[] }) {
-  const c = live();
-  const s = state.mySettings;
-  if (!c) return;
-  await c.reducers.setFriendSettings({
-    roastOk: patch.roastOk ?? s?.roastOk ?? false,
-    checkOnMe: patch.checkOnMe ?? s?.checkOnMe ?? false,
-    trustedFriendIds: patch.trustedFriendIds ?? s?.trustedFriendIds ?? [],
-    nudgePreview: s?.nudgePreview ?? true,
-  });
+export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolean; trustedFriendIds?: number[] }) {
+  const s = { roastOk: false, checkOnMe: false, trustedFriendIds: [], nudgePreview: true, ...state.mySettings, ...patch };
+  await act(
+    "set_friend_settings",
+    { roast_ok: s.roastOk, check_on_me: s.checkOnMe, trusted_friend_ids: s.trustedFriendIds, nudge_preview: s.nudgePreview },
+    "me",
+  );
 }
 
-export async function setIngestTokenHash(tokenHash: string) {
-  await live()?.reducers.setIngestToken({ tokenHash });
+/** Deletes my account and everything tied to it, on the server. */
+export const deleteMyAccount = () => act("delete_account", {});
+
+export function finishOnboarding() {
+  act("complete_onboarding", {}).catch(warn("onboarding"));
 }
 
-const INGEST_TOKEN_KEY = "orbit.ingestToken";
+const INGEST_TOKEN_KEY = "waggle.ingestToken";
 
 /**
  * This friend's ingest token for calls to the agent service. Made on first
- * need: the module keeps only its SHA-256 hash, the browser keeps the token.
- * Null until the live group is ready, since the hash has to reach the module.
+ * need: the database keeps only its SHA-256 hash, this device keeps the token.
+ * Null until we're connected, since the hash has to reach the database.
  */
 export async function ingestToken(): Promise<string | null> {
   const me = state.me;
-  if (!live() || !me) return null;
+  if (state.status !== "ready" || !me) return null;
   const key = `${INGEST_TOKEN_KEY}.${me.id}`;
-  const saved = localStorage.getItem(key);
+  const saved = await storage.get(key);
   if (saved) return saved;
   const token = randomSalt() + randomSalt();
-  await setIngestTokenHash(sha256(token));
-  localStorage.setItem(key, token);
+  await rpc("set_ingest_token", { token_hash: sha256(token) });
+  await storage.set(key, token);
   return token;
 }
 
-/** Drop a token the agent service no longer knows (e.g. after reset_demo). */
-export function forgetIngestToken() {
-  if (state.me) localStorage.removeItem(`${INGEST_TOKEN_KEY}.${state.me.id}`);
+/** Drop a token the agent service no longer knows (another device made a newer one). */
+export async function forgetIngestToken() {
+  if (state.me) await storage.remove(`${INGEST_TOKEN_KEY}.${state.me.id}`);
 }
 
-// ---------- sync from the local store (api.ts calls these) ----------
+// ---------- agent activity (the Agent Network page) ----------
+
+const agentListeners = new Set<() => void>();
+
+/** Calls `cb` whenever my agents (or ones in my chats) do something new. */
+export function onAgentActivity(cb: () => void): () => void {
+  agentListeners.add(cb);
+  return () => {
+    agentListeners.delete(cb);
+  };
+}
+
+/** The newest agent events I may see, oldest first; only ones after `after` if given. */
+export async function agentEvents(after = 0): Promise<AgentEvent[]> {
+  const columns = "id, kind, actor_friend_id, target_friend_id, text, detail, created_at";
+  return (await rows<AgentEvent>(newest("agent_event", columns, 300).gt("id", after))).reverse();
+}
+
+// ---------- sync from this device's store (api.ts calls these) ----------
 
 function warn(what: string) {
   return (e: unknown) => console.warn(`Waggle live sync (${what}):`, message(e));
 }
 
-/** Shared goals, with this period's progress, so agents can celebrate them. */
-export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[]) {
-  const c = live();
-  const me = state.me;
-  if (!c || !me) return;
+let goalSync: Promise<void> = Promise.resolve();
+
+/**
+ * Shared goals, with this period's progress, so agents can celebrate them.
+ * `dropped` names goals to take off the server (deleted, renamed or no longer
+ * shared here). Goals that simply aren't on this device are left alone: they
+ * may live on another one.
+ */
+export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[], dropped: string[] = []) {
+  if (state.status !== "ready") return;
   // "Stay under" goals (screen time under 3h) aren't won by reaching the
-  // number, so only "reach" goals go to the module, which marks them done.
+  // number, so only "reach" goals are shared; the database marks them done.
   const shared = goals.filter((g) => g.userId === userId && g.shareWithFriends && !g.archived && g.direction !== "atMost");
-  const mine = [...c.db.goal.iter()].filter((g) => g.friendId === me.id);
-  const run = async () => {
-    for (const goal of shared) {
-      const { total } = currentProgress(goal, logs);
-      let remote = mine.find((g) => g.description === goal.title);
-      if (!remote) {
-        await c.reducers.setGoal({ description: goal.title, target: goal.target });
-        remote = [...c.db.goal.iter()].find((g) => g.friendId === me.id && g.description === goal.title);
+  goalSync = goalSync
+    .then(async () => {
+      const mine = await rows<LiveGoal>(supabase.from("goal").select("id, description, progress"));
+      let changed = false;
+      for (const goal of shared) {
+        const { total } = currentProgress(goal, logs);
+        const remote = mine.find((g) => g.description === goal.title.trim());
+        if (remote && remote.progress === total) continue;
+        const id = remote?.id ?? (await rpc<number>("set_goal", { description: goal.title, target: goal.target }));
+        if (remote || total > 0) await rpc("update_goal_progress", { goal_id: id, progress: total });
+        changed = true;
       }
-      if (remote && remote.progress !== total) {
-        await c.reducers.updateGoalProgress({ goalId: remote.id, progress: total });
+      for (const remote of mine) {
+        if (dropped.includes(remote.description) && !shared.some((g) => g.title.trim() === remote.description)) {
+          await rpc("delete_goal", { goal_id: remote.id });
+          changed = true;
+        }
       }
-    }
-    for (const remote of mine) {
-      if (!shared.some((g) => g.title === remote.description)) {
-        await c.reducers.deleteGoal({ goalId: remote.id });
-      }
-    }
-  };
-  run().catch(warn("goals"));
+      if (changed) await reload("me");
+    })
+    .catch(warn("goals"));
 }
 
 /**
  * Device permissions gate each source: revoking one turns it off, and
  * granting one turns it on (as highlights) only if it was off. Finer choices
- * (planning only) are made on the Share page and kept.
+ * (planning only) are made on the Share page and kept. Only `sources` that
+ * just changed are touched: another device may have connected the others.
  */
-export function syncConsent(perms: Permissions) {
-  const c = live();
-  if (!c) return;
-  const granted: Record<string, boolean> = {
+export function syncConsent(perms: Permissions, sources: ("calendar" | "photos" | "screen_time")[]) {
+  if (state.status !== "ready") return;
+  const granted = {
     calendar: Object.values(perms.calendars).some((cal) => cal.connected),
     photos: perms.photos === "granted",
     screen_time: perms.screenTime !== "off",
   };
-  const current = new Map(state.myConsent.map((r) => [r.source, r.shareLevel]));
-  for (const [source, on] of Object.entries(granted)) {
-    const level = current.get(source) ?? "off";
-    const next = !on ? "off" : level === "off" ? "highlights" : level;
-    if (next !== level) c.reducers.setConsent({ source, shareLevel: next }).catch(warn("consent"));
+  for (const source of sources) {
+    const level = state.myConsent.find((c) => c.source === source)?.shareLevel ?? "off";
+    const next = !granted[source] ? "off" : level === "off" ? "highlights" : level;
+    if (next !== level) setConsent(source, next).catch(warn("consent"));
   }
 }
 
 export function syncProfile(user: User) {
-  live()
-    ?.reducers.updateProfile({ name: user.displayName, city: user.city, timezone: user.timezone, avatar: user.avatar.emoji })
-    .catch(warn("profile"));
+  act("update_profile", { name: user.displayName, city: user.city, timezone: user.timezone, avatar: user.avatar.emoji }, "social").catch(
+    warn("profile"),
+  );
 }
 
 // ---------- selectors ----------
@@ -569,7 +633,9 @@ export function firstName(name: string | undefined): string {
 
 function subscribe(l: () => void) {
   listeners.add(l);
-  return () => listeners.delete(l);
+  return () => {
+    listeners.delete(l);
+  };
 }
 
 export function useLive(): LiveState {

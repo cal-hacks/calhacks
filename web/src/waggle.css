@@ -67,7 +67,7 @@
 .banner { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; background: var(--honey-soft); border: 2px solid var(--ink); border-radius: 16px; padding: 14px 18px; }
 .banner.warn { border-style: dashed; }
 
-/* ---------- group chat (live, SpacetimeDB) ---------- */
+/* ---------- group chat (live) ---------- */
 .group-page { display: flex; flex-direction: column; gap: 12px; }
 .group-members { display: flex; }
 .group-members .avatar + .avatar { margin-left: -10px; }

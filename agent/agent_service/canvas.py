@@ -1,7 +1,7 @@
 """Canvas deadlines: a heavy week is planning context for the coordinator.
 
 A friend pastes their Canvas URL and a personal access token in the web app
-(`POST /canvas/token`). We keep both here (on disk, never in SpacetimeDB),
+(`POST /canvas/token`). We keep both here (never readable by any app),
 read their planner for the next week and store a `canvas_deadlines` stat
 (titles and count). Three or more deadlines counts as a busy week.
 """
@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .persist import Mirror
-from .stdb import ReducerRejected, StdbClient
+from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class CanvasLogin:
 
 class CanvasStore:
     """Canvas logins by friend id, in a JSON file only this user can read and,
-    once `attach`ed, the module's private secret table (persist.py)."""
+    once `attach`ed, the database's secret table (persist.py)."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -120,7 +120,7 @@ async def fetch_deadlines(
 
 
 async def sync_friend(
-    stdb: StdbClient, http: httpx.AsyncClient, store: CanvasStore, friend_id: int, *, now: datetime | None = None
+    db: Db, http: httpx.AsyncClient, store: CanvasStore, friend_id: int, *, now: datetime | None = None
 ) -> str:
     now = now or datetime.now(UTC)
     login = store.logins.get(friend_id)
@@ -139,7 +139,7 @@ async def sync_friend(
         "through": deadlines[-1][1].date().isoformat() if deadlines else None,
     }
     try:
-        await stdb.call(
+        await db.call(
             "add_stat",
             friend_id=friend_id,
             type="canvas_deadlines",
@@ -147,7 +147,7 @@ async def sync_friend(
             recorded_at=now.isoformat(),
             source="canvas",
         )
-    except ReducerRejected as e:
+    except Rejected as e:
         log.info("Skipped Canvas for friend %s: %s", friend_id, e)
         return "skipped"
     login.synced_at = now.isoformat()
@@ -157,7 +157,7 @@ async def sync_friend(
 
 
 async def refresh_due(
-    stdb: StdbClient, http: httpx.AsyncClient, store: CanvasStore, *, now: datetime | None = None
+    db: Db, http: httpx.AsyncClient, store: CanvasStore, *, now: datetime | None = None
 ) -> dict[int, str]:
     now = now or datetime.now(UTC)
     results = {}
@@ -165,7 +165,7 @@ async def refresh_due(
         last = datetime.fromisoformat(login.synced_at) if login.synced_at else None
         if last is None or now - last >= REFRESH_EVERY:
             try:
-                results[friend_id] = await sync_friend(stdb, http, store, friend_id, now=now)
+                results[friend_id] = await sync_friend(db, http, store, friend_id, now=now)
             except Exception:
                 log.exception("Canvas refresh failed for friend %s", friend_id)
                 results[friend_id] = "error"

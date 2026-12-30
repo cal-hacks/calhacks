@@ -18,7 +18,7 @@ import {
   votePlan,
   type LiveState,
 } from "../../lib/live";
-import type { FeedItem, Friend, FriendGroup, Plan } from "../../module_bindings/types";
+import type { FeedItem, FriendGroup, Person, Plan } from "../../lib/rows";
 import { Button, Card, Chip, Chips, ErrorText, Input, Txt } from "../../components/ui";
 import { radius, useColors } from "../../components/theme";
 
@@ -33,8 +33,8 @@ const KIND_LABEL: Record<string, { label: string; icon: string }> = {
   plan_locked: { label: "Plan locked in", icon: "🎉" },
 };
 
-function timeLabel(item: { createdAt: { toDate(): Date } }) {
-  const d = item.createdAt.toDate();
+function timeLabel(item: { createdAt: Date }) {
+  const d = item.createdAt;
   return d.toDateString() === new Date().toDateString()
     ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : d.toLocaleDateString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -42,8 +42,8 @@ function timeLabel(item: { createdAt: { toDate(): Date } }) {
 
 /** A plan_proposal post and its plan are written in one transaction, so their timestamps match. */
 function planFor(live: LiveState, item: FeedItem): Plan | undefined {
-  const t = item.createdAt.toDate().getTime();
-  return live.plans.find((p) => p.createdAt.toDate().getTime() === t);
+  const t = item.createdAt.getTime();
+  return live.plans.find((p) => p.createdAt.getTime() === t);
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -69,7 +69,7 @@ export default function GroupScreen() {
   return live.group ? <ChatScreen live={live} group={live.group} /> : <ChatList live={live} />;
 }
 
-function lastActivity(live: LiveState, groupId: bigint): FeedItem | undefined {
+function lastActivity(live: LiveState, groupId: number): FeedItem | undefined {
   const items = live.allFeed.filter((f) => f.groupId === groupId);
   return items[items.length - 1];
 }
@@ -83,7 +83,7 @@ function ChatList({ live }: { live: LiveState }) {
   const chats = live.groups
     .filter((g) => !g.isDirect || chatMembers(live, g.id).length > 0)
     .map((g) => ({ g, last: lastActivity(live, g.id) }))
-    .sort((a, b) => (b.last?.createdAt.toDate().getTime() ?? 0) - (a.last?.createdAt.toDate().getTime() ?? 0));
+    .sort((a, b) => (b.last?.createdAt.getTime() ?? 0) - (a.last?.createdAt.getTime() ?? 0));
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={{ padding: 16, paddingTop: insets.top + 12, gap: 12 }}>
@@ -134,12 +134,12 @@ function ChatList({ live }: { live: LiveState }) {
   );
 }
 
-function NewGroup({ friends, onDone }: { friends: Friend[]; onDone: () => void }) {
+function NewGroup({ friends, onDone }: { friends: Person[]; onDone: () => void }) {
   const [name, setName] = useState("");
-  const [picked, setPicked] = useState<bigint[]>([]);
+  const [picked, setPicked] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const toggle = (id: bigint) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const create = async () => {
     setBusy(true);
     setError(null);
@@ -288,7 +288,7 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
   );
 }
 
-function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Friend> }) {
+function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<number, Person> }) {
   const c = useColors();
   const author = friendById.get(item.friendId);
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);
@@ -300,7 +300,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
       <View style={{ backgroundColor: c.accentSoft, borderColor: c.border, borderWidth: 1, borderRadius: radius.md, padding: 12, gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <Text>{kind.icon}</Text>
-          <Txt bold>{item.friendId === 0n ? "Coordinator" : `${author?.name.split(" ")[0] ?? "Friend"}'s agent`}</Txt>
+          <Txt bold>{item.friendId === 0 ? "Coordinator" : `${author?.name.split(" ")[0] ?? "Friend"}'s agent`}</Txt>
           <Txt small muted>· {kind.label} · {timeLabel(item)}</Txt>
         </View>
         <Txt>{item.text}</Txt>
@@ -326,7 +326,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
   );
 }
 
-function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveState["reactions"]; meId?: bigint }) {
+function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveState["reactions"]; meId?: number }) {
   const c = useColors();
   return (
     <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap" }}>

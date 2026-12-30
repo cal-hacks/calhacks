@@ -62,12 +62,6 @@ export function sha256(message: string): string {
   return Array.from(h, (x) => x.toString(16).padStart(8, "0")).join("");
 }
 
-export function hashPassword(password: string, salt: string): string {
-  let out = salt + password;
-  for (let i = 0; i < 1000; i++) out = sha256(salt + out);
-  return out;
-}
-
 export function randomSalt(): string {
   const a = getRandomBytes(16);
   return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");

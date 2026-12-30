@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import { router } from "expo-router";
-import { resetDB, useDB } from "../../lib/db";
-import { ApiError, changePassword, currentUser, deleteAccount, logOut, updateProfile } from "../../lib/api";
+import { useDB } from "../../lib/db";
+import { currentUser, deleteAccount, logOut, updateProfile } from "../../lib/api";
 import { pickAvatar } from "../../lib/integrations";
 import { TIMEZONES } from "../../lib/meta";
 import type { User } from "../../lib/types";
@@ -115,59 +115,29 @@ function ProfileSection({ me }: { me: User }) {
 }
 
 function AccountSection({ me }: { me: User }) {
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const hasPassword = !!me.passwordHash;
-  const via = me.authProvider === "google" ? ` with Google (${me.email})` : me.authProvider === "apple" ? " with Apple" : " with a password";
+  const [error, setError] = useState<string | null>(null);
+  const via = me.authProvider === "google" ? ` with Google (${me.email})` : me.authProvider === "apple" ? " with Apple" : me.email ? ` (${me.email})` : "";
 
-  const onChangePassword = () => {
-    try {
-      changePassword(current, next);
-      setCurrent("");
-      setNext("");
-      setMsg({ ok: true, text: hasPassword ? "Password updated." : "Password set. You can now log in with your username too." });
-    } catch (err) {
-      setMsg({ ok: false, text: err instanceof ApiError ? err.message : "Couldn't update password." });
-    }
-  };
+  const onDelete = () =>
+    Alert.alert("Delete your account?", "Your goals, friendships and messages are deleted. This can't be undone.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          setError(null);
+          deleteAccount().catch((e) => setError(`Your account wasn't deleted: ${e instanceof Error ? e.message : String(e)}`));
+        },
+      },
+    ]);
 
   return (
     <Card>
       <H2>Account</H2>
       <Txt small muted>Signed in as @{me.username}{via}.</Txt>
-
-      <Txt small bold>{hasPassword ? "Change password" : "Set a password"}</Txt>
-      {hasPassword && <Input placeholder="Current password" secureTextEntry value={current} onChangeText={setCurrent} textContentType="password" />}
-      <Input placeholder="New password" secureTextEntry value={next} onChangeText={setNext} textContentType="newPassword" />
-      {msg && (msg.ok ? <Txt small muted>{msg.text}</Txt> : <ErrorText>{msg.text}</ErrorText>)}
-      <Button small variant="secondary" title="Update password" disabled={!next} onPress={onChangePassword} style={{ alignSelf: "flex-start" }} />
-
-      <Button variant="secondary" title="Log out" onPress={logOut} />
-      <Row style={{ justifyContent: "space-between" }} wrap>
-        <Button
-          small
-          variant="ghost"
-          title="Reset demo data"
-          onPress={() =>
-            Alert.alert("Reset demo data?", "Every account on this device is removed.", [
-              { text: "Cancel", style: "cancel" },
-              { text: "Reset", style: "destructive", onPress: resetDB },
-            ])
-          }
-        />
-        <Button
-          small
-          variant="danger"
-          title="Delete account"
-          onPress={() =>
-            Alert.alert("Delete your account?", "Your goals and connections are deleted. This can't be undone.", [
-              { text: "Cancel", style: "cancel" },
-              { text: "Delete", style: "destructive", onPress: deleteAccount },
-            ])
-          }
-        />
-      </Row>
+      <ErrorText>{error}</ErrorText>
+      <Button variant="secondary" title="Log out" onPress={() => void logOut()} />
+      <Button small variant="danger" title="Delete account" onPress={onDelete} style={{ alignSelf: "flex-end" }} />
     </Card>
   );
 }

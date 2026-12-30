@@ -1,5 +1,7 @@
 # Waggle demo script (Cal Hacks · social connection track)
 
+> **This is the hackathon demo**, on the SpacetimeDB version of Waggle (`main` before the move to Supabase). The logins and reset steps below don't work on this version.
+
 **The pitch in one line:** after graduation, friend group chats die. Waggle gives each friend an agent that notices wins worth sharing and coordinates plans, and it only ever shares what you allow.
 
 Everything in the demo happens live. The seed only sets the scene: a group chat that died after graduation.
@@ -9,7 +11,7 @@ Everything in the demo happens live. The seed only sets the scene: a group chat 
 | Screen | What | Signed in as |
 |---|---|---|
 | Laptop, left half | Waggle web app, **Chats** tab, Class of ’25 open | `demo` (Riley, San Francisco) |
-| Laptop, right half | **Agent Network**: `<web app URL>/agents` (no login) | nobody |
+| Laptop, right half | **Agent Network**: `<web app URL>/agents` | the same browser, so also `demo` |
 | Phone | Waggle app, **Goals** tab | `maya_runs` (Maya, Austin) |
 
 The demo password for both logins is in `web/src/lib/seed.ts` (`DEMO_PASSWORD`).
@@ -23,7 +25,7 @@ The demo password for both logins is in `web/src/lib/seed.ts` (`DEMO_PASSWORD`).
    This wipes every account. Add `--plan` to also post a ready-made plan, as a backup if the network is slow.
 2. **Restart the agents on Render** (Manual Deploy → Restart), or wait about 5 seconds for them to notice the reset.
 3. **On the phone:** Profile → Reset demo data, then log in as `maya_runs`. Her "Run 4 times this week" goal should read 3/4.
-4. **On the laptop:** log in as `demo` and open the Class of ’25 chat. Open `/agents` in the other half of the screen. It should say LIVE.
+4. **On the laptop:** log in as `demo` and open the Class of ’25 chat. Open `/agents` in the other half of the screen. It should say LIVE. It shows only what Riley may see: agents talking in Riley's chats, and Riley's own agent. Maya's agent deciding what to post shows up only for Maya.
 
 ## The cast
 

@@ -1,10 +1,10 @@
 import { getDB, mutate, newId } from "./db";
-import { hashPassword, randomSalt } from "./hash";
 import { defaultPermissions, defaultSharing, sampleGoalsFor } from "./seed";
 import { today } from "./dates";
 import { currentProgress } from "./goals";
 import { celebrate } from "./celebrate";
 import * as live from "./live";
+import { supabase } from "./supabase";
 import type {
   CalendarProvider,
   DB,
@@ -16,10 +16,8 @@ import type {
   User,
 } from "./types";
 
-// Actions are named after the SpacetimeDB reducers in the plan (join_group,
-// set_consent, set_goal, ...). Each one is the only way the UI changes state.
-// Actions that change what friends can see also push it to the live group
-// (live.ts), so agents and other phones get it.
+// Everything the UI can do. Actions that other people should see go to the
+// server (live.ts); goal history and per-friend choices stay on this device.
 
 export class ApiError extends Error {}
 
@@ -54,82 +52,77 @@ function newUser(p: Pick<User, "username" | "displayName" | "authProvider"> & Pa
   };
 }
 
-const USERNAME_RE = /^[a-z0-9._]{3,24}$/;
-
 // ---------- auth ----------
 
-export function signUp(input: { username: string; password: string; displayName: string }): User {
-  const username = input.username.trim().toLowerCase();
-  if (!USERNAME_RE.test(username)) throw new ApiError("Usernames are 3–24 characters: letters, numbers, dots, underscores.");
-  if (input.password.length < 8) throw new ApiError("Use at least 8 characters for your password.");
-  if (getDB().users.some((u) => u.username === username)) throw new ApiError("That username is taken.");
+// Accounts are Supabase's. Each signed-in person also has a local record with
+// the same id, which holds what isn't on the server yet.
 
-  const salt = randomSalt();
-  const user = newUser({
-    username,
-    displayName: input.displayName.trim() || username,
-    authProvider: "password",
-    salt,
-    passwordHash: hashPassword(input.password, salt),
+/** Follows Supabase's sign-in state. Call once at launch. */
+export function startSession() {
+  supabase.auth.onAuthStateChange((_event, session) => {
+    // Later, because Supabase holds a lock while it tells us.
+    setTimeout(() => adopt(session?.user), 0);
   });
-  mutate((db) => ({
-    ...db,
-    users: [...db.users, user],
-    permissions: [...db.permissions, defaultPermissions(user.id)],
-    session: { userId: user.id },
-  }));
-  return user;
 }
 
-export function logIn(usernameRaw: string, password: string): User {
-  const username = usernameRaw.trim().toLowerCase();
-  // Seeded people with a password are the demo phones (maya_runs, jordanp, sam_l).
-  const user = getDB().users.find((u) => u.username === username && !u.remoteId && (!u.isSeed || u.passwordHash));
-  if (!user || !user.salt || user.passwordHash !== hashPassword(password, user.salt)) {
-    throw new ApiError(user?.authProvider === "google" ? "This account uses Google sign-in." : "Wrong username or password.");
-  }
-  mutate((db) => ({ ...db, session: { userId: user.id } }));
-  return user;
-}
-
-export interface GoogleProfile {
-  sub: string;
-  email: string;
-  name: string;
-  picture?: string;
-}
-
-export function signInWithGoogle(profile: GoogleProfile): { user: User; isNew: boolean } {
+function adopt(account: { id: string; email?: string; app_metadata: { provider?: string }; user_metadata: Record<string, unknown> } | undefined) {
   const db = getDB();
-  const existing = db.users.find((u) => u.googleSub === profile.sub || (u.email === profile.email && !u.isSeed));
-  if (existing) {
-    mutate((d) => ({ ...d, session: { userId: existing.id } }));
-    return { user: existing, isNew: false };
+  if ((account?.id ?? null) === db.session.userId) return;
+  if (!account) {
+    live.disconnect();
+    mutate((d) => ({ ...d, session: { userId: null } }));
+    return;
   }
-  let username = profile.email.split("@")[0].toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20) || "friend";
-  while (db.users.some((u) => u.username === username)) username += Math.floor(Math.random() * 10);
-
-  const user = newUser({
-    username,
-    displayName: profile.name,
-    email: profile.email,
-    googleSub: profile.sub,
-    authProvider: "google",
-  });
-  if (profile.picture) user.avatar.imageDataUrl = profile.picture;
-  const perms = defaultPermissions(user.id);
-  mutate((d) => ({
-    ...d,
-    users: [...d.users, user],
-    permissions: [...d.permissions, perms],
-    session: { userId: user.id },
-  }));
-  return { user, isNew: true };
+  let users = db.users;
+  let permissions = db.permissions;
+  if (!users.some((u) => u.id === account.id)) {
+    const meta = account.user_metadata;
+    const handle = account.email?.split("@")[0] ?? "";
+    const name = String(meta.full_name ?? meta.name ?? handle).trim();
+    const user = newUser({
+      id: account.id,
+      username: usernameFrom(handle || name),
+      displayName: name || "Friend",
+      email: account.email,
+      authProvider: account.app_metadata.provider === "google" ? "google" : "password",
+    });
+    const picture = meta.avatar_url ?? meta.picture;
+    if (typeof picture === "string") user.avatar.imageDataUrl = picture;
+    users = [...users, user];
+    permissions = [...permissions, defaultPermissions(user.id)];
+  }
+  mutate((d) => ({ ...d, users, permissions, session: { userId: account.id } }));
 }
 
-export function logOut() {
+/** A first guess at a username; the server adds digits if it's taken. */
+function usernameFrom(text: string): string {
+  const clean = text.toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20);
+  return clean.length >= 3 ? clean : `${clean}friend`;
+}
+
+function check(error: { message: string } | null) {
+  if (error) throw new ApiError(error.message);
+}
+
+/** Finishes Google sign-in with the ID token Google gave us. */
+export async function signInWithGoogle(idToken: string, nonce?: string) {
+  check((await supabase.auth.signInWithIdToken({ provider: "google", token: idToken, nonce })).error);
+}
+
+/** Development and tests only (EMAIL_LOGIN). */
+export async function signInWithEmail(mode: "signup" | "login", email: string, password: string, name = "") {
+  if (mode === "login") {
+    check((await supabase.auth.signInWithPassword({ email, password })).error);
+    return;
+  }
+  const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } });
+  check(error);
+  if (!data.session) throw new ApiError("Check your email to confirm your account, then log in.");
+}
+
+export async function logOut() {
   live.disconnect();
-  mutate((db) => ({ ...db, session: { userId: null } }));
+  await supabase.auth.signOut({ scope: "local" });
 }
 
 function requireUser(): User {
@@ -139,10 +132,10 @@ function requireUser(): User {
   return user;
 }
 
-/** Push shared goals and this period's progress to the live group. */
-function pushGoals() {
+/** Push shared goals and this period's progress; `dropped` names ones to take off the server. */
+function pushGoals(...dropped: string[]) {
   const db = getDB();
-  if (db.session.userId) live.syncGoals(db.session.userId, db.goals, db.logs);
+  if (db.session.userId) live.syncGoals(db.session.userId, db.goals, db.logs, dropped);
 }
 
 /** Apply a change to one goal's logs; confetti if it just reached its target this period. */
@@ -161,6 +154,7 @@ function patchUser(id: Id, patch: Partial<User>) {
 
 export function completeOnboarding() {
   patchUser(requireUser().id, { onboarded: true });
+  live.finishOnboarding();
 }
 
 export function updateProfile(patch: Partial<Pick<User, "displayName" | "bio" | "city" | "timezone" | "avatar" | "profileVisibility" | "email" | "phone">>) {
@@ -168,19 +162,11 @@ export function updateProfile(patch: Partial<Pick<User, "displayName" | "bio" | 
   live.syncProfile(requireUser());
 }
 
-export function changePassword(current: string, next: string) {
-  const user = requireUser();
-  if (user.authProvider === "password" && (!user.salt || user.passwordHash !== hashPassword(current, user.salt))) {
-    throw new ApiError("Current password is incorrect.");
-  }
-  if (next.length < 8) throw new ApiError("Use at least 8 characters for your new password.");
-  const salt = randomSalt();
-  patchUser(user.id, { salt, passwordHash: hashPassword(next, salt) });
-}
-
-export function deleteAccount() {
+/** Deletes the account on the server and everything about it here. */
+export async function deleteAccount() {
   const id = requireUser().id;
-  live.disconnect();
+  await live.deleteMyAccount();
+  await logOut();
   mutate((db) => ({
     ...db,
     users: db.users.filter((u) => u.id !== id),
@@ -201,7 +187,10 @@ export function setPermissions(patch: Partial<Omit<Permissions, "userId" | "cale
     ...db,
     permissions: db.permissions.map((p) => (p.userId === id ? { ...p, ...patch } : p)),
   }));
-  live.syncConsent(permissionsOf(getDB(), id));
+  live.syncConsent(permissionsOf(getDB(), id), [
+    ...("photos" in patch ? (["photos"] as const) : []),
+    ...("screenTime" in patch ? (["screen_time"] as const) : []),
+  ]);
 }
 
 export function setCalendar(provider: CalendarProvider, connected: boolean, account?: string) {
@@ -220,7 +209,7 @@ export function setCalendar(provider: CalendarProvider, connected: boolean, acco
         : p,
     ),
   }));
-  live.syncConsent(permissionsOf(getDB(), id));
+  live.syncConsent(permissionsOf(getDB(), id), ["calendar"]);
 }
 
 // ---------- connections ----------
@@ -228,7 +217,7 @@ export function setCalendar(provider: CalendarProvider, connected: boolean, acco
 // Friends live on the server (live.ts); its mirror keeps db.users and
 // db.connections in step, so these just make the calls.
 
-function liveId(userId: Id): bigint {
+function liveId(userId: Id): number {
   const id = live.liveFriendId(userId);
   if (id === undefined) throw new ApiError("That person isn't on the server.");
   return id;
@@ -323,18 +312,22 @@ export function createGoal(input: Omit<Goal, "id" | "userId" | "archived" | "cre
   return goal;
 }
 
+const goalTitle = (id: Id) => getDB().goals.find((g) => g.id === id)?.title.trim() ?? "";
+
 export function updateGoal(id: Id, patch: Partial<Goal>) {
+  const before = goalTitle(id);
   mutate((db) => ({ ...db, goals: db.goals.map((g) => (g.id === id ? { ...g, ...patch } : g)) }));
-  pushGoals();
+  pushGoals(before); // if it was renamed or stopped being shared
 }
 
 export function deleteGoal(id: Id) {
+  const title = goalTitle(id);
   mutate((db) => ({
     ...db,
     goals: db.goals.filter((g) => g.id !== id),
     logs: db.logs.filter((l) => l.goalId !== id),
   }));
-  pushGoals();
+  pushGoals(title);
 }
 
 export function logProgress(goalId: Id, amount: number, date = today(), note?: string) {

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .stdb import StdbClient
+from .db import Db
 
 # Agent posts the coordinator repeats in a digest.
 HIGHLIGHT_KINDS = {"highlight", "goal_hit", "obscure_place", "roast"}
@@ -33,55 +33,60 @@ class FriendUpdate:
     busy_through: date | None = None
 
 
-async def group_friends(stdb: StdbClient, group_id: int) -> list[Friend]:
+async def group_friends(db: Db, group_id: int) -> list[Friend]:
     member_ids = {
         r["friend_id"]
-        for r in await stdb.sql(f"SELECT friend_id FROM membership WHERE group_id = {group_id}")
+        for r in await db.select("membership", "friend_id", group_id=group_id)
     }
-    rows = await stdb.sql("SELECT id, name, city, timezone FROM friend")
+    rows = await db.select("friend", "id, name, city, timezone")
     return [Friend(**r) for r in rows if r["id"] in member_ids]
 
 
-async def first_group_id(stdb: StdbClient) -> int | None:
-    ids = [r["id"] for r in await stdb.sql("SELECT id FROM friend_group")]
-    return min(ids) if ids else None
+async def demo_group_id(db: Db) -> int | None:
+    """The demo cast's group chat, or None where there's no demo data.
+
+    ASI:One can be asked about this group by anyone, so it must never be a
+    real group.
+    """
+    cast = {r["id"] for r in await db.select("friend", "id", is_cast=True)}
+    if not cast:
+        return None
+    return next((g["id"] for g in await db.select("friend_group", "id", is_direct=False)), None)
 
 
-async def friend_update(stdb: StdbClient, friend: Friend, since: datetime) -> FriendUpdate:
+async def friend_update(db: Db, friend: Friend, since: datetime) -> FriendUpdate:
     fid = friend.id
     update = FriendUpdate(friend)
 
-    posts = await stdb.sql(f"SELECT kind, text, created_by, created_at FROM feed_item WHERE friend_id = {fid}")
-    for p in sorted(posts, key=lambda p: p["created_at"]):
+    posts = await db.select("feed_item", "kind, text, created_at", friend_id=fid, created_by="agent", latest=200)
+    for p in posts:
         # The same win goes to each of the friend's chats: count it once.
-        if p["created_by"] == "agent" and p["kind"] in HIGHLIGHT_KINDS and p["created_at"] >= since \
+        if p["kind"] in HIGHLIGHT_KINDS and p["created_at"] >= since \
                 and p["text"] not in update.highlights:
             update.highlights.append(p["text"])
 
-    checkins = await stdb.sql(f"SELECT text, created_at FROM checkin WHERE friend_id = {fid}")
-    for c in sorted(checkins, key=lambda c: c["created_at"]):
+    checkins = await db.select("checkin", "text, created_at", friend_id=fid, latest=100)
+    for c in checkins:
         if c["created_at"] >= since:
             update.highlights.append(f"Check-in: {c['text']}")
 
-    goals = await stdb.sql(f"SELECT description, target, progress, status FROM goal WHERE friend_id = {fid}")
+    goals = await db.select("goal", "description, target, progress, status", friend_id=fid)
     for g in goals:
         state = "done" if g["status"] == "done" else f"{g['progress']:g}/{g['target']:g}"
         update.highlights.append(f"Goal: {g['description']} ({state})")
 
-    calendar = await stdb.sql(
-        f"SELECT share_level FROM consent WHERE friend_id = {fid} AND source = 'calendar'"
-    )
+    calendar = await db.select("consent", "share_level", friend_id=fid, source="calendar")
     if calendar and calendar[0]["share_level"] != "off":
-        blocks = await stdb.sql(f"SELECT start, end FROM free_block WHERE friend_id = {fid}")
-        update.free_blocks = sorted((b["start"], b["end"]) for b in blocks)
-    update.busy_through = await busy_through(stdb, fid)
+        blocks = await db.select("free_block", "starts_at, ends_at", friend_id=fid)
+        update.free_blocks = sorted((b["starts_at"], b["ends_at"]) for b in blocks)
+    update.busy_through = await busy_through(db, fid)
     return update
 
 
-async def busy_through(stdb: StdbClient, friend_id: int) -> date | None:
+async def busy_through(db: Db, friend_id: int) -> date | None:
     """From the latest Canvas deadlines (or seeded busy_week) stat, if it's a busy week."""
-    rows = await stdb.sql(f"SELECT id, type, value FROM stat WHERE friend_id = {friend_id}")
-    for r in sorted(rows, key=lambda r: r["id"], reverse=True):
+    rows = await db.select("stat", "type, value", friend_id=friend_id, latest=200)
+    for r in reversed(rows):
         if r["type"] not in ("canvas_deadlines", "busy_week"):
             continue
         try:

@@ -17,7 +17,7 @@ import {
   votePlan,
   type LiveState,
 } from "../lib/live";
-import type { FeedItem, Friend, FriendGroup, Plan } from "../module_bindings/types";
+import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { Avatar } from "../components/Avatar";
 import { BeeLogo } from "../components/ui";
 import { PlusIcon } from "../components/icons";
@@ -33,8 +33,8 @@ const KIND_LABEL: Record<string, string> = {
   plan_locked: "Plan locked in",
 };
 
-function timeLabel(item: { createdAt: { toDate(): Date } }) {
-  const d = item.createdAt.toDate();
+function timeLabel(item: { createdAt: Date }) {
+  const d = item.createdAt;
   const sameDay = d.toDateString() === new Date().toDateString();
   return sameDay
     ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
@@ -43,8 +43,8 @@ function timeLabel(item: { createdAt: { toDate(): Date } }) {
 
 /** A plan_proposal post and its plan are written in one transaction, so their timestamps match. */
 function planFor(live: LiveState, item: FeedItem): Plan | undefined {
-  const t = item.createdAt.toDate().getTime();
-  return live.plans.find((p) => p.createdAt.toDate().getTime() === t);
+  const t = item.createdAt.getTime();
+  return live.plans.find((p) => p.createdAt.getTime() === t);
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -67,7 +67,7 @@ export function GroupPage() {
   return live.group ? <ChatView live={live} group={live.group} /> : <ChatList live={live} />;
 }
 
-function lastActivity(live: LiveState, groupId: bigint): FeedItem | undefined {
+function lastActivity(live: LiveState, groupId: number): FeedItem | undefined {
   const items = live.allFeed.filter((f) => f.groupId === groupId);
   return items[items.length - 1];
 }
@@ -79,7 +79,7 @@ function ChatList({ live }: { live: LiveState }) {
   const chats = live.groups
     .filter((g) => !g.isDirect || chatMembers(live, g.id).length > 0)
     .map((g) => ({ g, last: lastActivity(live, g.id) }))
-    .sort((a, b) => (b.last?.createdAt.toDate().getTime() ?? 0) - (a.last?.createdAt.toDate().getTime() ?? 0));
+    .sort((a, b) => (b.last?.createdAt.getTime() ?? 0) - (a.last?.createdAt.getTime() ?? 0));
 
   return (
     <div className="page">
@@ -128,12 +128,12 @@ function ChatList({ live }: { live: LiveState }) {
   );
 }
 
-function NewGroup({ friends, onDone }: { friends: Friend[]; onDone: () => void }) {
+function NewGroup({ friends, onDone }: { friends: Person[]; onDone: () => void }) {
   const [name, setName] = useState("");
-  const [picked, setPicked] = useState<bigint[]>([]);
+  const [picked, setPicked] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const toggle = (id: bigint) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const create = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -237,7 +237,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         <div className="stack-sm">
           <div className="group-members" aria-label="Members">
             {members.map((f, i) => (
-              <span key={String(f.id)} title={`${f.name} · ${f.city}`}>
+              <span key={String(f.id)} title={f.city ? `${f.name} · ${f.city}` : f.name}>
                 <Avatar name={f.name} size={32} tone={f.id === live.me?.id ? "honey" : i % 2 ? "soft" : "white"} />
               </span>
             ))}
@@ -296,7 +296,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   );
 }
 
-function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Friend> }) {
+function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<number, Person> }) {
   const author = friendById.get(item.friendId);
   const mine = item.createdBy === "friend" && item.friendId === live.me?.id;
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);
@@ -309,7 +309,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
       <article className="agent-post">
         <div className="agent-head">
           <BeeLogo size={22} />
-          <strong>{item.friendId === 0n ? "Coordinator" : `${author?.name.split(" ")[0] ?? "Friend"}'s agent`}</strong>
+          <strong>{item.friendId === 0 ? "Coordinator" : `${author?.name.split(" ")[0] ?? "Friend"}'s agent`}</strong>
           <span className="pill pill-on">{kind}</span>
           <span className="small muted">{timeLabel(item)}</span>
         </div>
@@ -334,7 +334,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
   );
 }
 
-function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveState["reactions"]; meId?: bigint }) {
+function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveState["reactions"]; meId?: number }) {
   return (
     <div className="reactions">
       {REACTIONS.map((emoji) => {
@@ -361,7 +361,7 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
   const options = live.options.filter((o) => o.planId === plan.id).sort((a, b) => (a.id < b.id ? -1 : 1));
   const votes = live.votes.filter((v) => v.planId === plan.id);
   const myVote = votes.find((v) => v.friendId === live.me?.id)?.optionId;
-  const voters = (optionId: bigint) =>
+  const voters = (optionId: number) =>
     votes
       .filter((v) => v.optionId === optionId)
       .map((v) => live.friends.find((f) => f.id === v.friendId)?.name ?? "?");

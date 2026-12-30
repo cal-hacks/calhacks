@@ -5,7 +5,7 @@ import { StatusBar } from "expo-status-bar";
 import { DefaultTheme, ThemeProvider } from "@react-navigation/native";
 import { PatrickHand_400Regular, useFonts } from "@expo-google-fonts/patrick-hand";
 import { hydrate, useDB, useHydrated } from "../lib/db";
-import { currentUser } from "../lib/api";
+import { currentUser, startSession } from "../lib/api";
 import { syncScreenTimeGoals } from "../lib/screenTime";
 import { FONT, useColors } from "../components/theme";
 import { Confetti } from "../components/Confetti";
@@ -18,7 +18,10 @@ export default function RootLayout() {
   const c = useColors();
 
   useEffect(() => {
-    hydrate().then(syncScreenTimeGoals);
+    hydrate().then(() => {
+      startSession();
+      syncScreenTimeGoals();
+    });
     // Screen Time events accrue in the background; pick them up on return.
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") syncScreenTimeGoals();

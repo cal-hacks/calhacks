@@ -2,7 +2,7 @@
 
 Each step (a request to a friend's agent, its reply and what it kept
 private, a web search, a post, a vote) becomes one `agent_event` row: a
-readable line, never raw data. Logging is off until `EVENTS.use(stdb)` is
+readable line, never raw data. Logging is off until `EVENTS.use(db)` is
 called by the running agents, so tests and scripts don't write any; a failed
 write never breaks the flow it describes.
 """
@@ -10,7 +10,7 @@ write never breaks the flow it describes.
 import asyncio
 import logging
 
-from .stdb import StdbClient
+from .db import Db
 
 log = logging.getLogger(__name__)
 
@@ -20,10 +20,10 @@ STAGGER_S = 0.25
 
 class Events:
     def __init__(self) -> None:
-        self.stdb: StdbClient | None = None
+        self.db: Db | None = None
 
-    def use(self, stdb: StdbClient) -> None:
-        self.stdb = stdb
+    def use(self, db: Db) -> None:
+        self.db = db
 
     async def emit(
         self,
@@ -37,10 +37,10 @@ class Events:
         pause: bool = False,
     ) -> None:
         """Log one step. `actor`/`target` are friend ids (0 = the coordinator)."""
-        if self.stdb is None:
+        if self.db is None:
             return
         try:
-            await self.stdb.call(
+            await self.db.call(
                 "log_agent_event",
                 kind=kind,
                 actor_friend_id=actor,
@@ -62,16 +62,16 @@ def first(name: str) -> str:
     return name.split()[0] if name else "Someone"
 
 
-async def chat_name(stdb: StdbClient, group_id: int) -> str:
+async def chat_name(db: Db, group_id: int) -> str:
     """'Class of ’25 🎓' for a group, 'Riley & Priya’s chat' for a 1:1."""
-    if EVENTS.stdb is None:
+    if EVENTS.db is None:
         return "the chat"
-    groups = await stdb.sql("SELECT id, name, is_direct FROM friend_group")
+    groups = await db.select("friend_group", "id, name, is_direct")
     group = next((g for g in groups if g["id"] == group_id), None)
     if group is None:
         return "the chat"
     if not group["is_direct"]:
         return group["name"]
-    members = {m["friend_id"] for m in await stdb.sql(f"SELECT friend_id FROM membership WHERE group_id = {group_id}")}
-    names = [first(f["name"]) for f in await stdb.sql("SELECT id, name FROM friend") if f["id"] in members]
+    members = {m["friend_id"] for m in await db.select("membership", "friend_id", group_id=group_id)}
+    names = [first(f["name"]) for f in await db.select("friend", "id, name") if f["id"] in members]
     return f"{' & '.join(sorted(names))}’s chat"

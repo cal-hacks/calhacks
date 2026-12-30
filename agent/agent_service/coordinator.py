@@ -6,12 +6,14 @@ Kept apart from the uAgents wiring so it can be tested without Agentverse.
 import json
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 
 from .activities import GEOCODER, Geocoder, Idea, Nearby, fallback_ideas, locate_friends, miles_between, suggest
 from .events import EVENTS, chat_name
+from .google_calendar import candidate_windows
 from .group import Friend, FriendUpdate, common_free_windows, format_time
 from .llm import Llm
-from .stdb import ReducerRejected, StdbClient
+from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
 
@@ -48,12 +50,11 @@ async def digest(llm: Llm, updates: list[FriendUpdate]) -> str:
     return await llm.write(DIGEST_SYSTEM, facts) or plain_digest(updates)
 
 
-async def recent_messages(stdb: StdbClient, group_id: int, friends: list[Friend], limit: int = 20) -> list[str]:
+async def recent_messages(db: Db, group_id: int, friends: list[Friend], limit: int = 20) -> list[str]:
     """The chat's last messages as 'Maya: text', oldest first, so ideas fit the conversation."""
-    rows = await stdb.sql(f"SELECT id, friend_id, text FROM feed_item WHERE group_id = {group_id} AND kind = 'message'")
+    rows = await db.select("feed_item", "id, friend_id, text", group_id=group_id, kind="message", latest=limit)
     who = {f.id: f.name.split()[0] for f in friends}
-    latest = sorted(rows, key=lambda r: r["id"])[-limit:]
-    return [f"{who.get(r['friend_id'], 'Someone')}: {r['text']}" for r in latest]
+    return [f"{who.get(r['friend_id'], 'Someone')}: {r['text']}" for r in rows]
 
 
 def plan_title(ideas: list[Idea]) -> str:
@@ -64,8 +65,19 @@ def plan_title(ideas: list[Idea]) -> str:
     return "Hangout plans 🎉" if in_person else "Virtual hangout 🎬"
 
 
+def usual_free_times(updates: list[FriendUpdate], now: datetime) -> list[tuple[datetime, datetime]]:
+    """Evenings and weekends that suit everyone's time zone, for a chat where
+    nobody has shared a calendar. A guess, so the plan says so."""
+    soon = now + timedelta(hours=1)
+    usual = [
+        FriendUpdate(u.friend, free_blocks=[w for w in candidate_windows(u.friend.timezone, now) if w[0] >= soon])
+        for u in updates
+    ]
+    return common_free_windows(usual, limit=7)
+
+
 async def propose(
-    stdb: StdbClient,
+    db: Db,
     group_id: int,
     updates: list[FriendUpdate],
     *,
@@ -81,20 +93,24 @@ async def propose(
     """
     # A new request replaces a plan still waiting for votes, so a chat is
     # never stuck behind a plan nobody voted on.
-    open_plans = await stdb.sql(f"SELECT id FROM plan WHERE group_id = {group_id} AND status = 'open'")
+    open_plans = await db.select("plan", "id", group_id=group_id, status="open")
     for p in open_plans:
         try:
-            await stdb.call("cancel_plan", plan_id=p["id"])
-        except ReducerRejected as e:
+            await db.call("cancel_plan", plan_id=p["id"])
+        except Rejected as e:
             log.info("Couldn't cancel plan %s: %s", p["id"], e)
     if open_plans:
         await EVENTS.emit("think", "Replacing the plan nobody locked in with a fresh one", group=group_id)
 
     friends = [u.friend for u in updates]
-    windows = common_free_windows(updates, limit=7)
+    guessing = not any(u.free_blocks for u in updates)
+    windows = usual_free_times(updates, datetime.now(UTC)) if guessing else common_free_windows(updates, limit=7)
     if not windows:
         await EVENTS.emit("think", "No time this week when everyone’s free", group=group_id)
-        return "I couldn't find a time this week when everyone's free. Want me to check next week?"
+        sorry = "I couldn't find a time this week when everyone's free. Ask me again in a few days!"
+        # Someone asked in the chat, so answer there rather than go quiet.
+        await db.call("post_feed_item", group_id=group_id, friend_id=0, kind="note", text=sorry)
+        return sorry
     # Prefer times after anyone's heavy week, if there are any.
     busy = [(u.friend, u.busy_through) for u in updates if u.busy_through]
     last_busy = max((d for _, d in busy), default=None)
@@ -102,7 +118,7 @@ async def propose(
     picked = (after or windows)[:3]
     note = ""
     unknown = [u.friend.name.split()[0] for u in updates if not u.free_blocks]
-    if unknown:
+    if unknown and not guessing:
         note += f"; {' and '.join(unknown)} not sharing a calendar"
     if busy and after:
         names = " and ".join(f.name.split()[0] for f, _ in busy)
@@ -110,7 +126,7 @@ async def propose(
 
     await EVENTS.emit(
         "think",
-        f"Found {len(windows)} times everyone’s free",
+        "No calendars shared: trying evenings and the weekend" if guessing else f"Found {len(windows)} times everyone’s free",
         detail=f"Waiting until after {' and '.join(f.name.split()[0] for f, _ in busy)}’s deadlines" if busy and after else "",
         group=group_id,
         pause=True,
@@ -119,7 +135,7 @@ async def propose(
     geo = geo or GEOCODER
     nearby = await locate_friends(friends, geo)
     await explain_nearby(nearby, geo, group_id)
-    messages = await recent_messages(stdb, group_id, friends)
+    messages = await recent_messages(db, group_id, friends)
     starts = [start for start, _ in picked]
     searching = llm is not None and getattr(llm, "available", True)
     if searching:
@@ -133,29 +149,33 @@ async def propose(
     options = []
     for idea in ideas:
         start, end = picked[idea.window]
-        free = f"Everyone's free for {int((end - start).total_seconds() // 3600)}h+{note}"
+        free = (
+            f"Evening or weekend, not checked against calendars{note}" if guessing
+            else f"Everyone's free for {int((end - start).total_seconds() // 3600)}h+{note}"
+        )
         options.append({
             "label": f"{idea.label} · {format_time(start, idea.who)}",
             "detail": f"{idea.detail} · {free}" if idea.detail else free,
             "startsAt": start.isoformat(),
         })
     try:
-        await stdb.call(
+        await db.call(
             "propose_plan",
             group_id=group_id,
             title=title or plan_title(ideas),
-            options=json.dumps(options),
+            options=options,
         )
-    except ReducerRejected as e:
+    except Rejected as e:
         return f"I couldn't post the plan: {e}"
     await EVENTS.emit(
         "post",
-        f"Posted a plan to {await chat_name(stdb, group_id)}",
+        f"Posted a plan to {await chat_name(db, group_id)}",
         detail=" · ".join(idea.label for idea in ideas),
         group=group_id,
     )
     listed = "\n".join(f"{i}. {o['label']}" for i, o in enumerate(options, 1))
-    return f"Here are some plans for when everyone's free:\n{listed}\nI posted these to the group chat to vote on."
+    when = "for this week" if guessing else "for when everyone's free"
+    return f"Here are some plans {when}:\n{listed}\nI posted these to the group chat to vote on."
 
 
 async def explain_nearby(nearby: Nearby, geo: Geocoder, group_id: int) -> None:
@@ -170,9 +190,9 @@ async def explain_nearby(nearby: Nearby, geo: Geocoder, group_id: int) -> None:
 
 
 async def answer(
-    stdb: StdbClient, llm: Llm, group_id: int, updates: list[FriendUpdate], text: str
+    db: Db, llm: Llm, group_id: int, updates: list[FriendUpdate], text: str
 ) -> str:
     reply = await digest(llm, updates)
     if wants_plan(text):
-        reply += "\n\n" + await propose(stdb, group_id, updates, llm=llm)
+        reply += "\n\n" + await propose(db, group_id, updates, llm=llm)
     return reply

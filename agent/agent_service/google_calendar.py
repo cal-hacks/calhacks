@@ -1,10 +1,10 @@
 """Real free time from Google Calendar.
 
 The web app connects Google with the browser token flow and posts the access
-token to `POST /calendar/google/token`. We keep it here (on disk, never in
-SpacetimeDB), ask Google's freeBusy API for the next week, turn busy times
+token to `POST /calendar/google/token`. We keep it here (on disk, never
+readable by an app), ask Google's freeBusy API for the next week, turn busy times
 into free blocks inside sensible hangout hours, and store those with the
-agent-only set_free_blocks reducer.
+agent-only set_free_blocks action.
 
 Browser tokens have no refresh token and last about an hour, so a friend's
 blocks are refreshed while the token works and kept as they are after that.
@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .persist import Mirror
-from .stdb import ReducerRejected, StdbClient
+from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ async def refresh_access_token(http: httpx.AsyncClient, oauth: OAuthClient, toke
 
 class TokenStore:
     """Google tokens by friend id, in a JSON file only this user can read and,
-    once `attach`ed, the module's private secret table (persist.py)."""
+    once `attach`ed, the database's secret table (persist.py)."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -191,7 +191,7 @@ def free_blocks(windows: list[Block], busy: list[Block], min_length: timedelta =
 
 
 async def sync_friend(
-    stdb: StdbClient,
+    db: Db,
     http: httpx.AsyncClient,
     store: TokenStore,
     friend_id: int,
@@ -210,7 +210,7 @@ async def sync_friend(
             store.drop(friend_id)
             return "expired"
         store.save()
-    rows = await stdb.sql(f"SELECT timezone FROM friend WHERE id = {friend_id}")
+    rows = await db.select("friend", "timezone", id=friend_id)
     if not rows:
         store.drop(friend_id)
         return "unknown_friend"
@@ -221,7 +221,7 @@ async def sync_friend(
         # Access revoked or scopes changed: the refresh token won't help either.
         store.drop(friend_id)
         return "expired"
-    if not await store_free_blocks(stdb, friend_id, rows[0]["timezone"], busy, now):
+    if not await store_free_blocks(db, friend_id, rows[0]["timezone"], busy, now):
         # Calendar consent is off (or not synced from the app yet): try again
         # on the next refresh.
         token.synced_at = None
@@ -232,33 +232,33 @@ async def sync_friend(
     return "synced"
 
 
-async def store_free_blocks(stdb: StdbClient, friend_id: int, timezone: str, busy: list[Block], now: datetime) -> bool:
+async def store_free_blocks(db: Db, friend_id: int, timezone: str, busy: list[Block], now: datetime) -> bool:
     """Turns busy times into free blocks for the next week and stores them. False if consent refused it."""
     blocks = free_blocks(candidate_windows(timezone, now), busy)
     try:
-        await stdb.call(
+        await db.call(
             "set_free_blocks",
             friend_id=friend_id,
-            blocks=json.dumps([{"start": s.isoformat(), "end": e.isoformat()} for s, e in blocks]),
+            blocks=[{"start": s.isoformat(), "end": e.isoformat()} for s, e in blocks],
         )
-    except ReducerRejected as e:
+    except Rejected as e:
         log.info("Skipped free blocks for friend %s: %s", friend_id, e)
         return False
     log.info("Stored %d free blocks for friend %s", len(blocks), friend_id)
     return True
 
 
-async def sync_device_busy(stdb: StdbClient, friend_id: int, busy: list[Block], *, now: datetime | None = None) -> str:
+async def sync_device_busy(db: Db, friend_id: int, busy: list[Block], *, now: datetime | None = None) -> str:
     """Free blocks from busy times the phone read from its own calendars (iCloud, Outlook, Google...)."""
     now = now or datetime.now(UTC)
-    rows = await stdb.sql(f"SELECT timezone FROM friend WHERE id = {friend_id}")
+    rows = await db.select("friend", "timezone", id=friend_id)
     if not rows:
         return "unknown_friend"
-    return "synced" if await store_free_blocks(stdb, friend_id, rows[0]["timezone"], busy, now) else "skipped"
+    return "synced" if await store_free_blocks(db, friend_id, rows[0]["timezone"], busy, now) else "skipped"
 
 
 async def refresh_due(
-    stdb: StdbClient,
+    db: Db,
     http: httpx.AsyncClient,
     store: TokenStore,
     *,
@@ -271,7 +271,7 @@ async def refresh_due(
     for friend_id, token in list(store.tokens.items()):
         if token.synced_at is None or now - token.synced_at >= REFRESH_EVERY:
             try:
-                results[friend_id] = await sync_friend(stdb, http, store, friend_id, now=now, oauth=oauth)
+                results[friend_id] = await sync_friend(db, http, store, friend_id, now=now, oauth=oauth)
             except Exception:
                 # One friend's bad response shouldn't stop the others.
                 log.exception("Calendar refresh failed for friend %s", friend_id)

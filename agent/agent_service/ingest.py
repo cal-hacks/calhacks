@@ -1,8 +1,8 @@
 """Real data in: the iOS Health Shortcut, Screen Time screenshots and photos.
 
 Every endpoint is called as a friend (their ingest token) and writes through
-the agent-only reducers, which refuse anything the friend's consent doesn't
-allow. A refusal comes back as 403 with the module's reason. What gets shared
+the agent-only actions, which refuse anything the friend's consent doesn't
+allow. A refusal comes back as 403 with the database's reason. What gets shared
 with the group is decided later, by the watcher.
 """
 
@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .auth import current_friend
 from .llm import VISION_MODEL, Llm
-from .stdb import ReducerRejected, StdbClient
+from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -29,15 +29,15 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse"
 
 
-def stdb(request: Request) -> StdbClient:
-    return request.app.state.stdb
+def database(request: Request) -> Db:
+    return request.app.state.db
 
 
 def llm(request: Request) -> Llm:
     return request.app.state.llm
 
 
-async def add_stat(db: StdbClient, friend_id: int, type_: str, value: dict, at: datetime, source: str) -> None:
+async def add_stat(db: Db, friend_id: int, type_: str, value: dict, at: datetime, source: str) -> None:
     await db.call(
         "add_stat",
         friend_id=friend_id,
@@ -48,7 +48,7 @@ async def add_stat(db: StdbClient, friend_id: int, type_: str, value: dict, at: 
     )
 
 
-def rejected(e: ReducerRejected) -> HTTPException:
+def rejected(e: Rejected) -> HTTPException:
     return HTTPException(403, str(e))
 
 
@@ -82,7 +82,7 @@ class HealthIn(BaseModel):
 
 @router.post("/ingest/health")
 async def ingest_health(body: HealthIn, friend_id: Friend, request: Request):
-    db = stdb(request)
+    db = database(request)
     now = datetime.now(UTC)
     stored = []
     try:
@@ -105,7 +105,7 @@ async def ingest_health(body: HealthIn, friend_id: Friend, request: Request):
                 value["distance_km"] = round(w.distance_km, 2)
             await add_stat(db, friend_id, "workout", value, w.start or now, "shortcut")
             stored.append("workout")
-    except ReducerRejected as e:
+    except Rejected as e:
         raise rejected(e) from e
     return {"stored": stored}
 
@@ -182,8 +182,8 @@ async def ingest_screen_time(body: ImageIn, friend_id: Friend, request: Request)
         raise HTTPException(422, "that doesn't look like a Screen Time screenshot")
     value = clean_screen_time(parsed)
     try:
-        await add_stat(stdb(request), friend_id, "screen_time", value, datetime.now(UTC), "upload")
-    except ReducerRejected as e:
+        await add_stat(database(request), friend_id, "screen_time", value, datetime.now(UTC), "upload")
+    except Rejected as e:
         raise rejected(e) from e
     return {"stored": value}
 
@@ -242,7 +242,7 @@ async def ingest_photo(body: PhotoIn, friend_id: Friend, request: Request):
         place = await reverse_geocode(request.app.state.http, body.lat, body.lng) or ""
     if not place:
         raise HTTPException(422, "no location in that photo; type the place instead")
-    rows = await stdb(request).sql(f"SELECT name FROM friend WHERE id = {friend_id}")
+    rows = await database(request).select("friend", "name", id=friend_id)
     first = rows[0]["name"].split()[0] if rows else "Someone"
     rated = await llm(request).write_json(
         PHOTO_SYSTEM, f"{first} took a photo at: {place}", PHOTO_SCHEMA, model=VISION_MODEL
@@ -250,7 +250,7 @@ async def ingest_photo(body: PhotoIn, friend_id: Friend, request: Request):
     score = min(max(float(rated["obscurity_score"]), 0.0), 1.0) if rated else 0.5
     caption = (rated["caption"].strip() if rated else "") or f"{first} at {place}"
     try:
-        await stdb(request).call(
+        await database(request).call(
             "add_photo",
             friend_id=friend_id,
             place_name=place,
@@ -261,7 +261,7 @@ async def ingest_photo(body: PhotoIn, friend_id: Friend, request: Request):
             lat=body.lat if body.lat is not None else 0.0,
             lng=body.lng if body.lng is not None else 0.0,
         )
-    except ReducerRejected as e:
+    except Rejected as e:
         raise rejected(e) from e
     return {"place_name": place, "obscurity_score": score, "caption": caption}
 

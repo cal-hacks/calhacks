@@ -30,9 +30,9 @@ from .config import load_settings
 from .coordinator import answer
 from .director import Director
 from .events import EVENTS
-from .group import Friend, FriendUpdate, first_group_id, friend_update, group_friends
+from .group import Friend, FriendUpdate, demo_group_id, friend_update, group_friends
 from .llm import Llm
-from .stdb import StdbClient
+from .db import Db
 from .watcher import LOOKBACK, Watcher
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
-def friend_agent(friend: Friend, seed: str, stdb: StdbClient, *, mailbox: bool = True) -> Agent:
+def friend_agent(friend: Friend, seed: str, db: Db, *, mailbox: bool = True) -> Agent:
     # Keyed by name, not id: ids change on every reseed, and a new address
     # would have to be connected to Agentverse again.
     agent = Agent(
@@ -91,9 +91,9 @@ def friend_agent(friend: Friend, seed: str, stdb: StdbClient, *, mailbox: bool =
     @agent.on_message(UpdateRequest, replies=UpdateReply)
     async def on_request(ctx: Context, sender: str, msg: UpdateRequest):
         # Look the friend up again: reset_demo/seed_demo give everyone new ids.
-        rows = await stdb.sql("SELECT id, name, city, timezone FROM friend")
+        rows = await db.select("friend", "id, name, city, timezone", is_cast=True)
         current = next((Friend(**r) for r in rows if slug(r["name"]) == slug(friend.name)), friend)
-        update = await friend_update(stdb, current, datetime.fromisoformat(msg.since))
+        update = await friend_update(db, current, datetime.fromisoformat(msg.since))
         await ctx.send(sender, to_reply(update))
 
     return agent
@@ -101,9 +101,8 @@ def friend_agent(friend: Friend, seed: str, stdb: StdbClient, *, mailbox: bool =
 
 def coordinator_agent(
     seed: str,
-    stdb: StdbClient,
+    db: Db,
     llm: Llm,
-    group_id: int,
     friend_addresses: list[str],
     *,
     mailbox: bool = True,
@@ -134,14 +133,14 @@ def coordinator_agent(
                 updates.append(from_reply(reply))
             else:
                 ctx.logger.warning("No update from a friend agent: %s", status)
-        # Friends who joined after startup have no agent until the next restart;
-        # read their shared updates directly so they still count.
-        group = await first_group_id(stdb)
+        # Cast added since startup have no agent until the next restart; read
+        # their shared updates directly so they still count.
+        group = await demo_group_id(db)
         if group is not None:
             have = {u.friend.id for u in updates}
-            for friend in await group_friends(stdb, group):
+            for friend in await group_friends(db, group):
                 if friend.id not in have:
-                    updates.append(await friend_update(stdb, friend, datetime.fromisoformat(since)))
+                    updates.append(await friend_update(db, friend, datetime.fromisoformat(since)))
         return updates
 
     @chat.on_message(ChatMessage)
@@ -151,29 +150,48 @@ def coordinator_agent(
         if not text:
             return
         ctx.logger.info("Chat from %s: %s", sender, text)
+        # Anyone on ASI:One can ask, so only the demo group is ever discussed.
+        group = await demo_group_id(db)
+        if group is None:
+            reply = "Your friends' news is only in the Waggle app. Open a chat there and say \"let's catch up\"!"
+            await ctx.send(sender, ChatMessage(content=[TextContent(text=reply), EndSessionContent()]))
+            return
         updates = await gather(ctx)
-        # Same reason as above: the group id changes after a reseed.
-        current_group = await first_group_id(stdb) or group_id
-        reply = await answer(stdb, llm, current_group, updates, text)
+        reply = await answer(db, llm, group, updates, text)
         ctx.logger.info("Replied with %d characters", len(reply))
         await ctx.send(sender, ChatMessage(content=[TextContent(text=reply), EndSessionContent()]))
 
-    watcher = Watcher(stdb, llm)
-    director = Director(stdb, llm)
+    watcher = Watcher(db, llm)
+    seen: int | None = None  # the pulse at the last good poll
+    director = Director(db, llm)
     # What the agents do shows up live on the Agent Network screen (web /agents).
-    EVENTS.use(stdb)
+    EVENTS.use(db)
 
     @agent.on_interval(period=3.0)
     async def watch(ctx: Context):
+        # A bad poll (network blip) is tried again next time; it never stops the loop.
+        nonlocal seen
+        try:
+            pulse = await db.call("agent_pulse")
+        except Exception:
+            ctx.logger.exception("Couldn't reach the database")
+            return
+        if pulse == seen:
+            return  # nothing changed, so don't re-read anything
+        # The first poll only records where things are; look again after it.
+        ok = watcher.primed and director.primed
         try:
             await watcher.tick(lambda: gather(ctx))
         except Exception:
-            # A bad poll (server restarting, network blip) shouldn't stop the loop.
+            ok = False
             ctx.logger.exception("Watcher poll failed")
         try:
             await director.tick()
         except Exception:
+            ok = False
             ctx.logger.exception("Cast director poll failed")
+        if ok:
+            seen = pulse
 
     @chat.on_message(ChatAcknowledgement)
     async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
@@ -183,15 +201,14 @@ def coordinator_agent(
     return agent
 
 
-async def load_group(settings) -> tuple[int, list[Friend]]:
-    stdb = StdbClient(settings.stdb_uri, settings.stdb_db, settings.stdb_token)
+async def load_cast(settings) -> list[Friend]:
+    """Who gets their own Fetch agent: the demo group. Everyone else's updates are read directly."""
+    db = Db(settings.supabase_url, settings.supabase_secret_key)
     try:
-        group_id = await first_group_id(stdb)
-        if group_id is None:
-            raise SystemExit("No friend group yet. Run seed_demo or join_group first.")
-        return group_id, await group_friends(stdb, group_id)
+        group_id = await demo_group_id(db)
+        return await group_friends(db, group_id) if group_id else []
     finally:
-        await stdb.aclose()
+        await db.aclose()
 
 
 def port_in_use(port: int) -> bool:
@@ -215,13 +232,13 @@ def build_bureau() -> Bureau:
     # uAgents runs on the current event loop, so load on that loop and keep it open.
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    group_id, friends = loop.run_until_complete(load_group(settings))
+    friends = loop.run_until_complete(load_cast(settings))
 
-    stdb = StdbClient(settings.stdb_uri, settings.stdb_db, settings.stdb_token)
-    llm = Llm(settings.anthropic_api_key)
-    friends_agents = [friend_agent(f, settings.fetch_agent_seed, stdb) for f in friends]
+    db = Db(settings.supabase_url, settings.supabase_secret_key)
+    llm = Llm(settings.anthropic_api_key, login=settings.claude_login)
+    friends_agents = [friend_agent(f, settings.fetch_agent_seed, db) for f in friends]
     coordinator = coordinator_agent(
-        settings.fetch_agent_seed, stdb, llm, group_id, [a.address for a in friends_agents]
+        settings.fetch_agent_seed, db, llm, [a.address for a in friends_agents]
     )
     bureau = Bureau(port=settings.fetch_port)
     for a in [coordinator, *friends_agents]:

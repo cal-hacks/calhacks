@@ -26,7 +26,7 @@ from .google_oauth import router as google_oauth_router
 from .ingest import router as ingest_router
 from .llm import Llm
 from .persist import Mirror
-from .stdb import StdbClient
+from .db import Db
 
 log = logging.getLogger(__name__)
 settings = load_settings()
@@ -38,28 +38,28 @@ async def refresh_calendars(app: FastAPI) -> None:
     while True:
         await asyncio.sleep(CALENDAR_POLL_SECONDS)
         try:
-            await refresh_due(app.state.stdb, app.state.google, app.state.tokens, oauth=app.state.google_oauth)
-            await canvas.refresh_due(app.state.stdb, app.state.google, app.state.canvas)
+            await refresh_due(app.state.db, app.state.google, app.state.tokens, oauth=app.state.google_oauth)
+            await canvas.refresh_due(app.state.db, app.state.google, app.state.canvas)
         except Exception:
             log.exception("Calendar refresh failed")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Tests replace app.state.stdb, .google and .tokens before the first request.
-    if not hasattr(app.state, "stdb"):
-        app.state.stdb = StdbClient(settings.stdb_uri, settings.stdb_db, settings.stdb_token)
+    # Tests replace app.state.db, .google and .tokens before the first request.
+    if not hasattr(app.state, "db"):
+        app.state.db = Db(settings.supabase_url, settings.supabase_secret_key)
     if not hasattr(app.state, "google"):
         app.state.google = httpx.AsyncClient(timeout=10)
     if not hasattr(app.state, "tokens"):
         app.state.tokens = TokenStore(settings.google_token_file)
         # The host's disk doesn't survive restarts: keep logins in the database too.
-        await app.state.tokens.attach(Mirror(app.state.stdb, "google_tokens"))
+        await app.state.tokens.attach(Mirror(app.state.db, "google_tokens"))
     if not hasattr(app.state, "canvas"):
         app.state.canvas = canvas.CanvasStore(settings.google_token_file.with_name(".canvas_tokens.json"))
-        await app.state.canvas.attach(Mirror(app.state.stdb, "canvas_logins"))
+        await app.state.canvas.attach(Mirror(app.state.db, "canvas_logins"))
     if not hasattr(app.state, "llm"):
-        app.state.llm = Llm(settings.anthropic_api_key)
+        app.state.llm = Llm(settings.anthropic_api_key, login=settings.claude_login)
     if not hasattr(app.state, "google_oauth"):
         app.state.google_oauth = (
             OAuthClient(settings.google_client_id, settings.google_client_secret)
@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
     with suppress(asyncio.CancelledError):
         await refresher
     await app.state.google.aclose()
-    await app.state.stdb.aclose()
+    await app.state.db.aclose()
 
 
 app = FastAPI(title="Agent service", lifespan=lifespan)
@@ -103,7 +103,7 @@ app.include_router(google_oauth_router)
 # Lets the web app and the Shortcut check that an ingest token works.
 @app.get("/me")
 async def me(friend_id: Friend):
-    rows = await app.state.stdb.sql(f"SELECT id, name FROM friend WHERE id = {friend_id}")
+    rows = await app.state.db.select("friend", "id, name", id=friend_id)
     if not rows:
         raise HTTPException(404, "friend not found")
     return {"friend_id": friend_id, "name": rows[0]["name"]}
@@ -116,7 +116,7 @@ class GoogleTokenIn(BaseModel):
 
 
 # The web app's Google Calendar connect flow hands us its access token. We
-# keep it (never in SpacetimeDB), store real free blocks now, and refresh
+# keep it (never readable by any app), store real free blocks now, and refresh
 # them while the token lasts.
 @app.post("/calendar/google/token")
 async def google_calendar_token(body: GoogleTokenIn, friend_id: Friend):
@@ -124,7 +124,7 @@ async def google_calendar_token(body: GoogleTokenIn, friend_id: Friend):
     app.state.tokens.put(
         friend_id, GoogleToken(body.access_token, now + timedelta(seconds=body.expires_in))
     )
-    status = await sync_friend(app.state.stdb, app.state.google, app.state.tokens, friend_id, now=now, oauth=app.state.google_oauth)
+    status = await sync_friend(app.state.db, app.state.google, app.state.tokens, friend_id, now=now, oauth=app.state.google_oauth)
     if status == "expired":
         raise HTTPException(400, "Google didn't accept that token")
     return {"status": status}
@@ -151,7 +151,7 @@ async def device_calendar_busy(body: DeviceBusyIn, friend_id: Friend):
             raise HTTPException(422, "busy times need a time zone offset")
         if b.end > b.start:
             busy.append((b.start.astimezone(UTC), b.end.astimezone(UTC)))
-    status = await sync_device_busy(app.state.stdb, friend_id, busy)
+    status = await sync_device_busy(app.state.db, friend_id, busy)
     if status == "unknown_friend":
         raise HTTPException(404, "friend not found")
     return {"status": status}
@@ -162,7 +162,7 @@ class CanvasIn(BaseModel):
     token: str = Field(min_length=10, max_length=200)
 
 
-# The web app's Canvas card: we keep the token (never in SpacetimeDB) and
+# The web app's Canvas card: we keep the token (never readable by any app) and
 # store the friend's deadlines for the coming week, refreshed hourly.
 @app.post("/canvas/token")
 async def canvas_token(body: CanvasIn, friend_id: Friend):
@@ -172,7 +172,7 @@ async def canvas_token(body: CanvasIn, friend_id: Friend):
         raise HTTPException(422, str(e)) from e
     app.state.canvas.put(friend_id, canvas.CanvasLogin(base, body.token.strip()))
     try:
-        status = await canvas.sync_friend(app.state.stdb, app.state.google, app.state.canvas, friend_id)
+        status = await canvas.sync_friend(app.state.db, app.state.google, app.state.canvas, friend_id)
     except httpx.HTTPError as e:
         app.state.canvas.drop(friend_id)
         raise HTTPException(502, "couldn't reach that Canvas") from e

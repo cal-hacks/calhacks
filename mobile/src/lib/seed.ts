@@ -1,9 +1,5 @@
-import type { DB, Goal, GoalLog, Id, Permissions, SharingPrefs, User } from "./types";
-import { addDays, periodStart, toISODate } from "./dates";
-import { hashPassword } from "./hash";
-
-export const DEMO_USERNAME = "demo";
-export const DEMO_PASSWORD = "demo1234";
+import type { Goal, GoalLog, Id, Permissions, SharingPrefs } from "./types";
+import { addDays, toISODate } from "./dates";
 
 export function defaultPermissions(userId: Id): Permissions {
   return {
@@ -41,21 +37,6 @@ export function defaultSharing(ownerId: Id, friendId: Id): SharingPrefs {
   };
 }
 
-function seedUser(p: Partial<User> & Pick<User, "id" | "username" | "displayName">): User {
-  return {
-    authProvider: "password",
-    bio: "",
-    city: "",
-    timezone: "America/Los_Angeles",
-    avatar: { emoji: "🙂", color: "#2a78d6" },
-    profileVisibility: { city: true, bio: true, goals: true },
-    onboarded: true,
-    isSeed: true,
-    createdAt: Date.now(),
-    ...p,
-  };
-}
-
 // Deterministic PRNG so seeded history is stable across reloads/resets.
 function mulberry32(seed: number) {
   return () => {
@@ -67,7 +48,7 @@ function mulberry32(seed: number) {
   };
 }
 
-/** Sample goal history for a user: ~120 days of logs. Used by the demo account and "Load sample data". */
+/** Sample goal history for a user: ~120 days of logs. Used by "Load sample data". */
 export function sampleGoalsFor(userId: Id, seed = 42): { goals: Goal[]; logs: GoalLog[] } {
   const rand = mulberry32(seed);
   const created = addDays(new Date(), -120).getTime();
@@ -107,106 +88,4 @@ export function sampleGoalsFor(userId: Id, seed = 42): { goals: Goal[]; logs: Go
     if (rand() < 0.07) log("books", d, 1, "seed");
   }
   return { goals, logs };
-}
-
-/**
- * The demo phone's goal: three runs so far this week, so logging one more on
- * stage reaches it (confetti, and Maya's agent posts the win). Matches Maya's
- * goal in the server seed. Runs are dated this week even early on a Monday.
- */
-function mayaGoal(): { goal: Goal; logs: GoalLog[] } {
-  const goal: Goal = {
-    id: "g_maya_run",
-    userId: "u_maya",
-    title: "Run 4 times this week",
-    category: "fitness",
-    period: "weekly",
-    target: 4,
-    unit: "times",
-    direction: "atLeast",
-    trackBy: "manual",
-    shareWithFriends: true,
-    archived: false,
-    createdAt: Date.now(),
-  };
-  const now = new Date();
-  const weekStart = periodStart(now, "weekly");
-  const logs = [2, 1, 0].map((back, i): GoalLog => {
-    const day = addDays(now, -back);
-    return {
-      id: `l_maya_run_${i}`,
-      goalId: goal.id,
-      userId: "u_maya",
-      amount: 1,
-      date: toISODate(day < weekStart ? weekStart : day),
-      source: "manual",
-      createdAt: Date.now(),
-    };
-  });
-  return { goal, logs };
-}
-
-export function seedDB(version: number): DB {
-  const demoSalt = "demo-salt";
-  // Maya, Jordan and Sam can log in too (same password) so each demo phone is a different friend.
-  const demoLogin = { salt: demoSalt, passwordHash: hashPassword(DEMO_PASSWORD, demoSalt) };
-  const users: User[] = [
-    seedUser({
-      id: "u_demo",
-      username: DEMO_USERNAME,
-      displayName: "Riley Demo",
-      email: "riley@example.com",
-      bio: "New grad in SF. Will trade a library seat for a run buddy.",
-      city: "San Francisco, CA",
-      avatar: { emoji: "📚", color: "#2a78d6" },
-      passwordHash: hashPassword(DEMO_PASSWORD, demoSalt),
-      salt: demoSalt,
-      isSeed: false,
-    }),
-    seedUser({ ...demoLogin, id: "u_maya", username: "maya_runs", displayName: "Maya Chen", email: "maya@example.com", phone: "+15125550101", city: "Austin, TX", timezone: "America/Chicago", bio: "Training for my first half marathon.", avatar: { emoji: "🏃‍♀️", color: "#eb6834" } }),
-    seedUser({ ...demoLogin, id: "u_jordan", username: "jordanp", displayName: "Jordan Park", email: "jordan@example.com", phone: "+12125550102", city: "New York, NY", timezone: "America/New_York", bio: "Law school survivor. Coffee-powered.", avatar: { emoji: "⚖️", color: "#6250d6" } }),
-    seedUser({ ...demoLogin, id: "u_sam", username: "sam_l", displayName: "Sam Lee", email: "sam@example.com", phone: "+12065550103", city: "Seattle, WA", bio: "Finds the weirdest places on weekends.", avatar: { emoji: "🦙", color: "#1baf7a" } }),
-    seedUser({ id: "u_priya", username: "priya.k", displayName: "Priya Kumar", email: "priya@example.com", phone: "+13125550104", city: "Berkeley, CA", bio: "PhD year 1 at Berkeley. Just moved, show me your spots.", avatar: { emoji: "🩺", color: "#e34948" } }),
-    seedUser({ id: "u_alex", username: "alexr", displayName: "Alex Rivera", email: "alex@example.com", phone: "+16175550105", city: "Boston, MA", timezone: "America/New_York", bio: "Climbing, cooking, consulting.", avatar: { emoji: "🧗", color: "#008300" } }),
-  ];
-
-  const demoPerms = defaultPermissions("u_demo");
-  demoPerms.calendars.google = { connected: true, account: "riley@example.com", connectedAt: Date.now() };
-  demoPerms.location = "granted";
-  demoPerms.photos = "granted";
-  demoPerms.screenTime = "screenshot";
-
-  const connections = [
-    { id: "c_1", fromId: "u_demo", toId: "u_maya", status: "accepted" as const, createdAt: Date.now() },
-    { id: "c_2", fromId: "u_jordan", toId: "u_demo", status: "accepted" as const, createdAt: Date.now() },
-    { id: "c_3", fromId: "u_demo", toId: "u_sam", status: "accepted" as const, createdAt: Date.now() },
-    { id: "c_4", fromId: "u_priya", toId: "u_demo", status: "pending" as const, createdAt: Date.now() },
-  ];
-
-  const demo = sampleGoalsFor("u_demo");
-  const maya = mayaGoal();
-  const goals = [...demo.goals, maya.goal];
-  const logs = [...demo.logs, ...maya.logs];
-  const mayaShare = defaultSharing("u_demo", "u_maya");
-  mayaShare.categories.fitness = true;
-  mayaShare.categories.photos = true;
-  mayaShare.frequency = "realtime";
-  const jordanShare = defaultSharing("u_demo", "u_jordan");
-  jordanShare.frequency = "weekly";
-  jordanShare.roastOk = true;
-  jordanShare.categories.screenTime = true;
-  const samShare = defaultSharing("u_demo", "u_sam");
-  samShare.categories.places = true;
-  samShare.categories.photos = true;
-
-  return {
-    users,
-    permissions: [demoPerms],
-    connections,
-    sharing: [mayaShare, jordanShare, samShare],
-    goals,
-    logs,
-    session: { userId: null },
-    version,
-  };
 }

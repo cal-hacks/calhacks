@@ -1,0 +1,119 @@
+// Rows of the Supabase tables (supabase/migrations), as the app uses them:
+// camelCase, with times as Dates. An id of 0 means "none".
+// Keep this file the same in web/ and mobile/.
+
+export interface Friend {
+  id: number;
+  username: string;
+  name: string;
+  city: string;
+  timezone: string;
+  avatar: string;
+  onboarded: boolean;
+}
+
+/** Anyone signed up. City and time zone are blank unless we're friends. */
+export type Person = Omit<Friend, "onboarded">;
+
+export interface Friendship {
+  id: number;
+  fromId: number;
+  toId: number;
+  status: "pending" | "accepted";
+  createdAt: Date;
+}
+
+export interface FriendGroup {
+  id: number;
+  name: string;
+  isDirect: boolean;
+}
+
+export interface Membership {
+  id: number;
+  groupId: number;
+  friendId: number;
+}
+
+export interface FeedItem {
+  id: number;
+  groupId: number;
+  /** Who wrote it, or who an agent post is about (0: the whole chat). */
+  friendId: number;
+  kind: string;
+  text: string;
+  createdBy: "agent" | "friend";
+  replyToId: number;
+  createdAt: Date;
+}
+
+export interface Reaction {
+  id: number;
+  feedItemId: number;
+  friendId: number;
+  emoji: string;
+}
+
+export interface Plan {
+  id: number;
+  groupId: number;
+  title: string;
+  status: "open" | "confirmed" | "cancelled";
+  confirmedOptionId: number;
+  createdAt: Date;
+}
+
+export interface PlanOption {
+  id: number;
+  planId: number;
+  label: string;
+  detail: string;
+}
+
+export interface PlanVote {
+  id: number;
+  planId: number;
+  friendId: number;
+  optionId: number;
+}
+
+export interface LiveGoal {
+  id: number;
+  friendId: number;
+  description: string;
+  target: number;
+  progress: number;
+  status: "active" | "done";
+}
+
+export interface Consent {
+  source: string;
+  shareLevel: "highlights" | "planning_only" | "off";
+}
+
+export interface FriendSettings {
+  roastOk: boolean;
+  checkOnMe: boolean;
+  trustedFriendIds: number[];
+  nudgePreview: boolean;
+}
+
+export interface AgentEvent {
+  id: number;
+  kind: string;
+  actorFriendId: number;
+  targetFriendId: number;
+  text: string;
+  detail: string;
+  createdAt: Date;
+}
+
+/** A database row (snake_case, times as text) in the shapes above. */
+export function fromRow<T>(row: Record<string, unknown>): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    const key = k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+    out[key] = k.endsWith("_at") && typeof v === "string" ? new Date(v) : v;
+  }
+  return out as T;
+}

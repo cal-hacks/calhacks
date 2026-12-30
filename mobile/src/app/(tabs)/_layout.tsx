@@ -4,7 +4,7 @@ import { Tabs } from "expo-router";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { useDB } from "../../lib/db";
 import { currentUser } from "../../lib/api";
-import { connectAs, syncGoals, syncProfile, useLive } from "../../lib/live";
+import { connectAs, syncGoals, useLive } from "../../lib/live";
 import { syncBusyTimes } from "../../lib/agentApi";
 import { FONT, useColors, waggle } from "../../components/theme";
 
@@ -68,13 +68,12 @@ export default function TabsLayout() {
   const live = useLive();
   const calendarOn = live.myConsent.some((r) => r.source === "calendar" && r.shareLevel !== "off");
 
-  // Join the live group as this account, then push what friends should see.
+  // Connect as this account, then push goals friends should see.
   useEffect(() => {
     if (me) connectAs(me);
   }, [me?.id]);
   useEffect(() => {
     if (!me || live.status !== "ready") return;
-    syncProfile(me);
     syncGoals(me.id, db.goals, db.logs);
     // Once per connection; later changes are pushed by api.ts.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -7,8 +8,8 @@ import pytest
 from agent_service.activities import Geocoder, group_nearby, locate_friends, miles_between
 from agent_service.coordinator import plain_digest, propose, wants_plan
 from agent_service.group import Friend, FriendUpdate, common_free_windows, format_time
-from agent_service.stdb import StdbClient
 from tests.conftest import CITIES
+from tests.fakedb import FakeDb
 
 MAYA = Friend(1, "Maya", "New York", "America/New_York")
 SAM = Friend(2, "Sam", "Austin", "America/Chicago")
@@ -64,22 +65,14 @@ def test_plain_digest():
 
 
 async def test_propose_posts_plan_with_options():
-    calls = []
-
-    def handler(request: httpx.Request):
-        if request.url.path.endswith("/sql"):
-            return httpx.Response(200, json=[{"schema": {"elements": []}, "rows": []}])
-        calls.append((request.url.path, json.loads(request.content)))
-        return httpx.Response(200)
-
-    stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    db = FakeDb()
     block = [(at(0, 23), at(1, 2))]
-    text = await propose(stdb, 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(JORDAN, free_blocks=block)])
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(JORDAN, free_blocks=block)])
 
-    path, body = calls[0]
-    assert path == "/v1/database/calhacks/call/propose_plan"
-    assert body["groupId"] == 7
-    options = json.loads(body["options"])
+    (action, body), = db.calls
+    assert action == "propose_plan"
+    assert body["group_id"] == 7
+    options = body["options"]
     # New York and San Francisco are far apart and there's no Claude: a virtual idea.
     assert body["title"] == "Virtual hangout 🎬"
     assert options == [{
@@ -90,57 +83,45 @@ async def test_propose_posts_plan_with_options():
     assert "1. 🎬 Watch party" in text
 
 
-def sql_rows(columns, rows):
-    return httpx.Response(200, json=[{
-        "schema": {"elements": [{"name": {"some": c}, "algebraic_type": {"U64": []}} for c in columns]},
-        "rows": rows,
-    }])
-
-
-async def test_propose_without_common_time_posts_nothing():
-    def handler(request: httpx.Request):
-        if request.url.path.endswith("/sql"):
-            return sql_rows(["id"], [])
-        return httpx.Response(500)
-
-    stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    text = await propose(stdb, 7, [FriendUpdate(MAYA), FriendUpdate(SAM)])
+async def test_propose_without_common_time_says_so_in_the_chat():
+    db = FakeDb()
+    maya, sam = [(at(0, 22), at(1, 2))], [(at(2, 22), at(3, 2))]
+    text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=maya), FriendUpdate(SAM, free_blocks=sam)])
     assert "couldn't find a time" in text
+    (action, body), = db.calls
+    assert action == "post_feed_item"
+    assert (body["group_id"], body["friend_id"], body["text"]) == (7, 0, text)
+
+
+async def test_without_any_calendar_a_plan_uses_evenings_and_weekends():
+    db = FakeDb()
+    await propose(db.client(), 7, [FriendUpdate(MAYA), FriendUpdate(JORDAN)])
+    (action, body), = db.calls
+    assert action == "propose_plan"
+    assert body["options"]
+    for o in body["options"]:
+        assert "not checked against calendars" in o["detail"]
+        assert "free for" not in o["detail"]
+        start = datetime.fromisoformat(o["startsAt"])
+        assert start > datetime.now(UTC)
+        for f in (MAYA, JORDAN):
+            assert 9 <= start.astimezone(ZoneInfo(f.timezone)).hour <= 22
 
 
 async def test_a_new_request_replaces_an_open_plan():
-    calls = []
-
-    def handler(request: httpx.Request):
-        if request.url.path.endswith("/sql"):
-            query = request.content.decode()
-            if "FROM plan WHERE" in query:
-                return sql_rows(["id"], [[5]])
-            return httpx.Response(200, json=[{"schema": {"elements": []}, "rows": []}])
-        calls.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
-        return httpx.Response(200)
-
-    stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}, {"id": 4, "group_id": 7, "status": "confirmed"}])
     block = [(at(0, 23), at(1, 2))]
-    await propose(stdb, 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
-    assert [name for name, _ in calls] == ["cancel_plan", "propose_plan"]
-    assert calls[0][1] == {"planId": 5}
+    await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
+    assert [name for name, _ in db.calls] == ["cancel_plan", "propose_plan"]
+    assert db.calls[0][1] == {"plan_id": 5}
 
 
 async def test_propose_prefers_times_after_a_heavy_week():
-    calls = []
-
-    def handler(request: httpx.Request):
-        if request.url.path.endswith("/sql"):
-            return httpx.Response(200, json=[{"schema": {"elements": []}, "rows": []}])
-        calls.append(json.loads(request.content))
-        return httpx.Response(200)
-
-    stdb = StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    db = FakeDb()
     blocks = [(at(d, 23), at(d + 1, 2)) for d in range(6)]
     jordan = FriendUpdate(JORDAN, free_blocks=blocks, busy_through=at(2, 0).date())
-    await propose(stdb, 7, [FriendUpdate(MAYA, free_blocks=blocks), jordan])
-    options = json.loads(calls[0]["options"])
+    await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=blocks), jordan])
+    options = db.calls[0][1]["options"]
     # Oct 24-26 are Jordan's deadline days; the first option is the 27th.
     assert [o["startsAt"][:10] for o in options] == ["2026-10-27", "2026-10-28", "2026-10-29"]
     assert options[0]["detail"].endswith("after Jordan's deadlines")
@@ -148,28 +129,6 @@ async def test_propose_prefers_times_after_a_heavy_week():
 
 BEN = Friend(4, "Ben Ortiz", "Brooklyn, NY", "America/New_York")
 NOWHERE = Friend(5, "Riley Fox", "", "America/New_York")
-
-
-def recording_stdb(messages=()):
-    """A StdbClient whose SQL returns no rows (except chat messages) and that records reducer calls."""
-    calls = []
-
-    def handler(request: httpx.Request):
-        if request.url.path.endswith("/sql"):
-            if "FROM feed_item" in request.content.decode():
-                return httpx.Response(200, json=[{
-                    "schema": {"elements": [
-                        {"name": {"some": "id"}, "algebraic_type": {"U64": []}},
-                        {"name": {"some": "friend_id"}, "algebraic_type": {"U64": []}},
-                        {"name": {"some": "text"}, "algebraic_type": {"String": []}},
-                    ]},
-                    "rows": [list(m) for m in messages],
-                }])
-            return httpx.Response(200, json=[{"schema": {"elements": []}, "rows": []}])
-        calls.append(json.loads(request.content))
-        return httpx.Response(200)
-
-    return StdbClient("http://db", "calhacks", "owner", http=httpx.AsyncClient(transport=httpx.MockTransport(handler))), calls
 
 
 def test_distance():
@@ -242,24 +201,24 @@ async def test_geocoder_falls_back_to_open_meteo_and_picks_the_right_state(monke
 
 
 async def test_fallback_meets_in_person_when_everyone_is_close():
-    stdb, calls = recording_stdb()
+    db = FakeDb()
     blocks = [(at(d, 23), at(d + 1, 2)) for d in range(2)]
     austin = Friend(1, "Maya Chen", "Austin, TX", "America/Chicago")
     round_rock = Friend(2, "Sam Lee", "Round Rock, TX", "America/Chicago")
-    await propose(stdb, 7, [FriendUpdate(austin, free_blocks=blocks), FriendUpdate(round_rock, free_blocks=blocks)])
-    body, = calls
+    await propose(db.client(), 7, [FriendUpdate(austin, free_blocks=blocks), FriendUpdate(round_rock, free_blocks=blocks)])
+    (_, body), = db.calls
     assert body["title"] == "Meetup 📍"
-    labels = [o["label"] for o in json.loads(body["options"])]
+    labels = [o["label"] for o in body["options"]]
     assert labels == ["☕ Coffee meetup in Austin · Sat Oct 24, 6:00 PM CDT", "🍜 Dinner in Austin · Sun Oct 25, 6:00 PM CDT"]
 
 
 async def test_fallback_mixes_a_nearby_meetup_with_virtual_options():
-    stdb, calls = recording_stdb()
+    db = FakeDb()
     blocks = [(at(d, 23), at(d + 1, 2)) for d in range(3)]
-    await propose(stdb, 7, [FriendUpdate(f, free_blocks=blocks) for f in (MAYA, BEN, JORDAN)])
-    body, = calls
+    await propose(db.client(), 7, [FriendUpdate(f, free_blocks=blocks) for f in (MAYA, BEN, JORDAN)])
+    (_, body), = db.calls
     assert body["title"] == "Hangout plans 🎉"
-    options = json.loads(body["options"])
+    options = body["options"]
     # The meetup shows only the nearby friends' time zone.
     assert options[0]["label"] == "📍 Meet up in New York · Sat Oct 24, 7:00 PM EDT"
     assert options[0]["detail"].startswith("Maya and Ben live close")
@@ -287,11 +246,14 @@ async def test_claude_ideas_become_the_options():
         {"slot": 9, "label": "🎮 Games", "detail": "", "in_person": []},
     ]}
     llm = IdeasLlm(reply)
-    stdb, calls = recording_stdb(messages=[(2, 3, "anyone seen the new season?"), (1, 1, "we should catch up")])
+    db = FakeDb(feed_item=[
+        {"id": id, "group_id": 7, "friend_id": who, "kind": "message", "text": text}
+        for id, who, text in [(2, 3, "anyone seen the new season?"), (1, 1, "we should catch up")]
+    ])
     blocks = [(at(d, 23), at(d + 1, 2)) for d in range(3)]
     updates = [FriendUpdate(MAYA, highlights=["ran a 10K"], free_blocks=blocks),
                FriendUpdate(BEN, free_blocks=blocks), FriendUpdate(JORDAN, free_blocks=blocks)]
-    text = await propose(stdb, 7, updates, llm=llm)
+    text = await propose(db.client(), 7, updates, llm=llm)
 
     prompt, = llm.prompts
     assert "Near each other (within 20 miles): Maya and Ben (New York)" in prompt
@@ -299,9 +261,9 @@ async def test_claude_ideas_become_the_options():
     # Sorted by id, not by the order SQL returned them.
     assert prompt.index("Maya: we should catch up") < prompt.index("Jordan: anyone seen the new season?")
     assert "1. Sat Oct 24, 7:00 PM EDT / 4:00 PM PDT" in prompt
-    body, = calls
+    (_, body), = db.calls
     assert body["title"] == "Movie night + Brooklyn brunch 🎬"
-    options = json.loads(body["options"])
+    options = body["options"]
     assert options == [
         {"label": "🥯 Brunch at a Brooklyn spot · Sun Oct 25, 7:00 PM EDT",
          "detail": "Maya and Ben, celebrate the 10K. · Everyone's free for 3h+",
@@ -315,10 +277,10 @@ async def test_claude_ideas_become_the_options():
 
 @pytest.mark.parametrize("reply", [None, {}, {"options": [{"slot": 0, "label": "nope"}]}, {"options": "junk"}])
 async def test_unusable_claude_ideas_fall_back(reply):
-    stdb, calls = recording_stdb()
+    db = FakeDb()
     block = [(at(0, 23), at(1, 2))]
-    await propose(stdb, 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(JORDAN, free_blocks=block)],
+    await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(JORDAN, free_blocks=block)],
                   llm=IdeasLlm(reply))
-    body, = calls
-    assert json.loads(body["options"])[0]["label"].startswith("🎬 Watch party · ")
+    (_, body), = db.calls
+    assert body["options"][0]["label"].startswith("🎬 Watch party · ")
     assert body["title"] == "Virtual hangout 🎬"
