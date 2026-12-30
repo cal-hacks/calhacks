@@ -45,6 +45,10 @@ export interface FeedItem {
   createdBy: "agent" | "friend";
   replyToId: number;
   createdAt: Date;
+  /** The photo's file name in storage, or "". Its caption, if any, is `text`. */
+  photo: string;
+  photoWidth: number;
+  photoHeight: number;
 }
 
 export interface Reaction {

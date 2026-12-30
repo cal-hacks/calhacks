@@ -7,17 +7,21 @@ import {
   chatMembers,
   chatTitle,
   createGroup,
+  deletePhoto,
   firstName,
   leaveGroup,
   liveFriends,
   maybeOption,
+  messageText,
   openChat,
   sendMessage,
+  sendPhoto,
   takeDraft,
   toggleReaction,
   useLive,
   votePlan,
   type LiveState,
+  type PhotoFile,
 } from "../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { planEvent } from "../lib/calendar";
@@ -26,6 +30,7 @@ import { Avatar } from "../components/Avatar";
 import { GroupPreferences } from "../components/GroupPreferences";
 import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
+import { ChatPhoto, MAX_PHOTOS, PhotoButton, PhotoTray } from "../components/Photos";
 import { PlanLinks } from "../components/PlanLinks";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
@@ -86,7 +91,7 @@ export function GroupPage() {
       </div>
     );
   }
-  return live.group ? <ChatView live={live} group={live.group} /> : <ChatList live={live} />;
+  return live.group ? <ChatView key={live.group.id} live={live} group={live.group} /> : <ChatList live={live} />;
 }
 
 function lastActivity(live: LiveState, groupId: number): FeedItem | undefined {
@@ -132,7 +137,7 @@ function ChatList({ live }: { live: LiveState }) {
             ? "No messages yet"
             : last.createdBy === "agent"
               ? `🤖 ${last.text}`
-              : `${author?.id === live.me?.id ? "You" : firstName(author?.name)}: ${last.text}`;
+              : `${author?.id === live.me?.id ? "You" : firstName(author?.name)}: ${messageText(last)}`;
           return (
             <li key={String(g.id)}>
               <button type="button" className="person friend-summary" onClick={() => openChat(g.id)}>
@@ -220,6 +225,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   const [choosing, setChoosing] = useState(false);
   const [text, setText] = useState("");
   const [asCheckin, setAsCheckin] = useState(false);
+  const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
@@ -249,11 +255,21 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const body = text.trim();
-    if (!body) return;
+    if (!body && photos.length === 0) return;
     setSending(true);
     setError(null);
     try {
-      if (asCheckin) await addCheckin(body);
+      if (photos.length > 0) {
+        // What was written goes with the first photo. Each one leaves the tray
+        // as it's sent, so trying again after a problem sends only the rest.
+        let caption = body;
+        for (const photo of photos) {
+          await sendPhoto(group.id, photo, caption);
+          setPhotos((all) => all.filter((p) => p !== photo));
+          setText("");
+          caption = "";
+        }
+      } else if (asCheckin) await addCheckin(body);
       else await sendMessage(body);
       setText("");
       setAsCheckin(false);
@@ -311,10 +327,13 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         <div ref={bottom} />
       </section>
 
+      <PhotoTray photos={photos} disabled={sending} onRemove={(photo) => setPhotos((all) => all.filter((p) => p !== photo))} />
       <form className="composer" onSubmit={submit}>
+        <PhotoButton room={MAX_PHOTOS - photos.length} disabled={sending || asCheckin} onPick={(more) => setPhotos((all) => [...all, ...more])} onError={setError} />
         <button
           type="button"
           className={`chip ${asCheckin ? "chip-on" : ""}`}
+          disabled={photos.length > 0}
           aria-pressed={asCheckin}
           onClick={() => setAsCheckin((v) => !v)}
           title="A check-in tells your agent what happened; it decides whether to share it"
@@ -325,14 +344,15 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
           className="input"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={asCheckin ? "What happened? e.g. ran my first 10K" : `Message ${group.isDirect ? firstName(title) : "the group"}`}
+          placeholder={asCheckin ? "What happened? e.g. ran my first 10K" : photos.length > 0 ? "Add a caption" : `Message ${group.isDirect ? firstName(title) : "the group"}`}
           maxLength={500}
           aria-label={asCheckin ? "Check-in" : "Message"}
         />
-        <button className="btn btn-primary" disabled={sending || !text.trim()}>
-          {asCheckin ? "Check in" : "Send"}
+        <button className="btn btn-primary" disabled={sending || (!text.trim() && photos.length === 0)}>
+          {asCheckin ? "Check in" : sending && photos.length > 0 ? "Sending…" : "Send"}
         </button>
       </form>
+      {photos.length > 0 && <p className="small muted">Everyone in this chat can see and save your photos. We remove where they were taken.</p>}
       {asCheckin && <p className="small muted">Your agent turns check-ins into a post for the group, at most one a day.</p>}
       {error && <p className="form-error">{error}</p>}
     </div>
@@ -340,6 +360,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
 }
 
 function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<number, Person> }) {
+  const [deleting, setDeleting] = useState(false);
   const author = friendById.get(item.friendId);
   const mine = item.createdBy === "friend" && item.friendId === live.me?.id;
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);
@@ -368,10 +389,28 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
       {!mine && <Avatar name={author?.name} size={32} />}
       <div className="bubble">
         {!mine && <div className="small muted">{author?.name ?? "Someone"}</div>}
-        {parent && <div className="reply-to small muted">↪ {parent.text.slice(0, 60)}</div>}
-        <div>{item.text}</div>
+        {parent && <div className="reply-to small muted">↪ {messageText(parent).slice(0, 60)}</div>}
+        {item.photo && <ChatPhoto item={item} from={mine ? "you" : author?.name ?? "someone"} />}
+        {item.text && <div>{item.text}</div>}
         <div className="small muted">{timeLabel(item)}</div>
         <Reactions item={item} reactions={reactions} meId={live.me?.id} />
+        {mine && item.photo && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm self-start"
+            disabled={deleting}
+            onClick={() => {
+              if (!confirm("Delete this photo for everyone in the chat? Copies people already saved stay with them.")) return;
+              setDeleting(true);
+              deletePhoto(item.id).catch((e) => {
+                setDeleting(false);
+                alert(`The photo wasn't deleted (${errorText(e)}). Try again.`);
+              });
+            }}
+          >
+            Delete photo
+          </button>
+        )}
         {!mine && author && <SafetyButton person={author} about={item} label="⋯" />}
       </div>
     </article>

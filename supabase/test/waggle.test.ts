@@ -44,14 +44,14 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'plan_context', 'log_claude_call', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'plan_context', 'log_claude_call', 'photos_to_delete', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
       and has_table_privilege('authenticated', 'public.' || tablename, 'insert, update, delete, truncate')`);
     expect(writable).toEqual([]);
     const helpers = await all("select proname from pg_proc where pronamespace = 'app'::regnamespace and has_function_privilege('authenticated', oid, 'execute') order by 1");
-    expect(helpers.map(f => f.proname)).toEqual(['me', 'my_blocks', 'my_groups']);
+    expect(helpers.map(f => f.proname)).toEqual(['can_add_photo', 'can_see_photo', 'me', 'my_blocks', 'my_groups']);
   });
 
   test('data only the agent service needs is hidden from everyone else', async () => {
@@ -1636,5 +1636,145 @@ describe('what Claude costs', () => {
     await call(agent, 'post_feed_item', { group_id: group, friend_id: 0, kind: 'note', text: "I've reached my limit" });
     expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ kind: 'note', friend_id: 0, created_by: 'agent' });
     expect(await all('select count(*)::int as n from app.push')).toEqual(before);
+  });
+});
+
+describe('photos in chats', () => {
+  const upload = (p: Person, name: string, size = 200_000) =>
+    as(p.who, "insert into storage.objects (bucket_id, name, owner_id, metadata) values ('chat-photos', $1, $2, $3)", [name, p.who.uid, { size }]);
+  const files = async (who: Who) => (await as(who, "select name from storage.objects where bucket_id = 'chat-photos'")).map(o => o.name);
+  const send = async (p: Person, chat: number, text = '') => {
+    const photo: string = await call(p.who, 'start_photo', { group_id: chat });
+    await upload(p, photo);
+    await call(p.who, 'send_photo', { photo, width: 1600, height: 1200, text });
+    const [item] = await all('select * from feed_item where photo = $1', [photo]);
+    return { photo, item };
+  };
+  const age = () => all("update storage.objects set created_at = now() - interval '2 hours'");
+  const unused = async () => (await call(agent, 'photos_to_delete')) as string[];
+
+  beforeEach(() => all('delete from storage.objects'));
+
+  test('the bucket is private and takes only small JPEGs', async () => {
+    const [b] = await all("select * from storage.buckets where id = 'chat-photos'");
+    expect(b).toMatchObject({ public: false, file_size_limit: 2097152, allowed_mime_types: ['image/jpeg'] });
+  });
+
+  test('only people in the chat can see the file', async () => {
+    const nina = await signUp('nina_photo');
+    const { photo, item } = await send(maya, group, ' The view! ');
+    expect(item).toMatchObject({ group_id: group, friend_id: maya.id, kind: 'message', text: 'The view!', photo_width: 1600, photo_height: 1200 });
+    expect(await files(maya.who)).toEqual([photo]);
+    expect(await files(sam.who)).toEqual([photo]);
+    expect(await files(nina.who)).toEqual([]);
+    expect(await files(signedOut)).toEqual([]);
+    await call(sam.who, 'leave_group', { group_id: group });
+    expect(await files(sam.who)).toEqual([]);
+  });
+
+  test('a photo in a 1:1 stays between the two', async () => {
+    const { photo } = await send(maya, await dm(maya.id, riley.id));
+    expect(await files(riley.who)).toEqual([photo]);
+    expect(await files(sam.who)).toEqual([]);
+  });
+
+  test('an uploaded file is seen by nobody until it is sent', async () => {
+    const photo: string = await call(maya.who, 'start_photo', { group_id: group });
+    await upload(maya, photo);
+    expect(await files(sam.who)).toEqual([]);
+  });
+
+  test('files go only in your own chats, under our names, and are never changed or removed directly', async () => {
+    const nina = await signUp('nina_photo2');
+    await expect(call(nina.who, 'start_photo', { group_id: group })).rejects.toThrow(/not in this group/);
+    const good = `${group}/${'a'.repeat(32)}.jpg`;
+    await expect(upload(nina, good)).rejects.toThrow(/row-level security/);
+    for (const bad of [`${group}/me.jpg`, `${group}/${'a'.repeat(32)}.html`, `x/${'a'.repeat(32)}.jpg`, `${group}/x/${'a'.repeat(32)}.jpg`]) {
+      await expect(upload(maya, bad), bad).rejects.toThrow(/row-level security/);
+    }
+    await expect(as(maya.who, "insert into storage.objects (bucket_id, name) values ('other', $1)", [good])).rejects.toThrow();
+    const { photo } = await send(maya, group);
+    await as(maya.who, "update storage.objects set name = 'x'");
+    await as(maya.who, 'delete from storage.objects');
+    expect(await files(maya.who)).toEqual([photo]);
+  });
+
+  test('you can only send a file you uploaded, once', async () => {
+    const photo: string = await call(maya.who, 'start_photo', { group_id: group });
+    const args = { photo, width: 10, height: 10 };
+    await expect(call(maya.who, 'send_photo', args)).rejects.toThrow(/didn’t finish uploading/);
+    await upload(maya, photo);
+    await expect(call(sam.who, 'send_photo', args)).rejects.toThrow(/didn’t finish uploading/);
+    await expect(call(maya.who, 'send_photo', { ...args, width: 0 })).rejects.toThrow(/no size/);
+    await call(maya.who, 'send_photo', args);
+    await expect(call(maya.who, 'send_photo', args)).rejects.toThrow(/already sent/);
+  });
+
+  test('there is a daily limit, and a stop before storage is full', async () => {
+    await all(`insert into storage.objects (bucket_id, name, owner_id, metadata) select 'chat-photos', n::text, $1, '{"size": 1000}' from generate_series(1, 50) n`, [maya.who.uid]);
+    await expect(call(maya.who, 'start_photo', { group_id: group })).rejects.toThrow(/50 photos/);
+    await expect(upload(maya, `${group}/${'b'.repeat(32)}.jpg`)).rejects.toThrow(/row-level security/);
+    await call(sam.who, 'start_photo', { group_id: group });
+    await all(`update storage.objects set metadata = '{"size": 20000000}'`);
+    await expect(call(sam.who, 'start_photo', { group_id: group })).rejects.toThrow(/no room/);
+  });
+
+  test('blocking hides their photos', async () => {
+    const { photo } = await send(maya, group);
+    await call(sam.who, 'block_person', { friend_id: maya.id });
+    expect(await files(sam.who)).toEqual([]);
+    expect(await files(jordan.who)).toEqual([photo]);
+  });
+
+  test('taking a photo back hides it at once, then the file goes', async () => {
+    const { photo, item } = await send(maya, group);
+    await age();
+    expect(await unused()).toEqual([]);
+    await expect(call(sam.who, 'delete_photo', { feed_item_id: item.id })).rejects.toThrow(/no such photo/);
+    await call(maya.who, 'delete_photo', { feed_item_id: item.id });
+    expect(await files(sam.who)).toEqual([]);
+    expect(await unused()).toEqual([photo]);
+  });
+
+  test('only photos can be taken back', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'just words' });
+    const [m] = await all("select id from feed_item where text = 'just words'");
+    await expect(call(maya.who, 'delete_photo', { feed_item_id: m.id })).rejects.toThrow(/no such photo/);
+  });
+
+  test('a report keeps the photo, even if it is taken back', async () => {
+    const { photo, item } = await send(maya, group);
+    await call(sam.who, 'report_person', { friend_id: maya.id, reason: 'inappropriate', feed_item_id: item.id });
+    expect((await all('select photo, message from report order by id desc limit 1'))[0]).toEqual({ photo, message: '' });
+    await call(maya.who, 'delete_photo', { feed_item_id: item.id });
+    await age();
+    expect(await unused()).toEqual([]);
+    await call(maya.who, 'delete_account');
+    expect(await unused()).toEqual([photo]);
+  });
+
+  test('files from a deleted account, or never sent, are cleaned up after an hour', async () => {
+    const { photo } = await send(maya, group);
+    const never: string = await call(sam.who, 'start_photo', { group_id: group });
+    await upload(sam, never);
+    await call(maya.who, 'delete_account');
+    expect(await unused()).toEqual([]);
+    await age();
+    expect((await unused()).sort()).toEqual([never, photo].sort());
+  });
+
+  test('a photo notifies like a message, minding mutes, and does not say what it is', async () => {
+    const device = (p: Person, n: string) => all('insert into app.push_device (friend_id, endpoint, p256dh, auth) values ($1, $2, $2, $2)', [p.id, n]);
+    await all('delete from app.push');
+    await device(sam, 'photo-sam');
+    await device(jordan, 'photo-jordan');
+    await all('insert into app.push_settings (friend_id, quiet) values ($1, false), ($2, false) on conflict (friend_id) do update set quiet = false', [sam.id, jordan.id]);
+    await call(jordan.who, 'mute_chat', { group_id: group, muted: true });
+    await send(maya, group, 'secret caption');
+    await all("update app.push set send_after = now() - interval '1 second'");
+    const due = await call(agent, 'claim_pushes');
+    expect(due).toHaveLength(1);
+    expect(due[0].body).toMatch(/^New message from /);
+    expect(JSON.stringify(due)).not.toMatch(/secret|photo\b.*jpg/);
   });
 });

@@ -9,10 +9,13 @@ import {
   chatMembers,
   chatTitle,
   createGroup,
+  deletePhoto,
   leaveGroup,
   liveFriends,
+  messageText,
   openChat,
   sendMessage,
+  sendPhoto,
   takeDraft,
   toggleReaction,
   useLive,
@@ -21,6 +24,8 @@ import {
 } from "../../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../../lib/rows";
 import { Button, Card, Chip, Chips, ErrorText, Input, Txt } from "../../components/ui";
+import { ChatPhoto, MAX_PHOTOS, PhotoTray } from "../../components/Photos";
+import { pickPhotos, type PickedPhoto } from "../../lib/photos";
 import { Reminders } from "../../components/Reminders";
 import { radius, useColors } from "../../components/theme";
 
@@ -69,7 +74,7 @@ export default function GroupScreen() {
       </View>
     );
   }
-  return live.group ? <ChatScreen live={live} group={live.group} /> : <ChatList live={live} />;
+  return live.group ? <ChatScreen key={live.group.id} live={live} group={live.group} /> : <ChatList live={live} />;
 }
 
 function lastActivity(live: LiveState, groupId: number): FeedItem | undefined {
@@ -106,7 +111,7 @@ function ChatList({ live }: { live: LiveState }) {
       {chats.map(({ g, last }) => {
         const others = chatMembers(live, g.id);
         const author = last && live.friends.find((f) => f.id === last.friendId);
-        const preview = !last ? "No messages yet" : last.createdBy === "agent" ? `🤖 ${last.text}` : `${author?.id === live.me?.id ? "You" : author?.name.split(" ")[0] ?? "Someone"}: ${last.text}`;
+        const preview = !last ? "No messages yet" : last.createdBy === "agent" ? `🤖 ${last.text}` : `${author?.id === live.me?.id ? "You" : author?.name.split(" ")[0] ?? "Someone"}: ${messageText(last)}`;
         return (
           <Pressable
             key={String(g.id)}
@@ -195,6 +200,8 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
   const scroll = useRef<ScrollView>(null);
   const [text, setText] = useState("");
   const [asCheckin, setAsCheckin] = useState(false);
+  const [photos, setPhotos] = useState<PickedPhoto[]>([]);
+  const [picking, setPicking] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -218,13 +225,36 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
       { text: "Leave", style: "destructive", onPress: () => leaveGroup(group.id).catch((e) => Alert.alert("Couldn't leave", errorText(e))) },
     ]);
 
+  const addPhotos = async () => {
+    setPicking(true);
+    setError(null);
+    try {
+      const more = await pickPhotos(MAX_PHOTOS - photos.length);
+      setPhotos((all) => [...all, ...more]);
+    } catch (e) {
+      setError(`That photo couldn't be added (${errorText(e)}).`);
+    } finally {
+      setPicking(false);
+    }
+  };
+
   const submit = async () => {
     const body = text.trim();
-    if (!body) return;
+    if (sending || (!body && photos.length === 0)) return;
     setSending(true);
     setError(null);
     try {
-      if (asCheckin) await addCheckin(body);
+      if (photos.length > 0) {
+        // What was written goes with the first photo. Each one leaves the tray
+        // as it's sent, so trying again after a problem sends only the rest.
+        let caption = body;
+        for (const photo of photos) {
+          await sendPhoto(group.id, photo, caption);
+          setPhotos((all) => all.filter((p) => p !== photo));
+          setText("");
+          caption = "";
+        }
+      } else if (asCheckin) await addCheckin(body);
       else await sendMessage(body);
       setText("");
       setAsCheckin(false);
@@ -262,18 +292,30 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
 
       <ScrollView ref={scroll} contentContainerStyle={{ padding: 12, gap: 10 }} keyboardDismissMode="interactive">
         {live.feed.length === 0 && <Txt muted center>No messages yet. Say hi!</Txt>}
-        {live.feed.map((item) => (
-          <ChatItem key={String(item.id)} item={item} live={live} friendById={friendById} />
+        {live.feed.map((item, i) => (
+          <ChatItem key={String(item.id)} item={item} live={live} friendById={friendById} recent={i >= live.feed.length - 20} />
         ))}
       </ScrollView>
 
       <View style={{ padding: 10, paddingBottom: 10, gap: 6, borderTopWidth: 1, borderColor: c.border, backgroundColor: c.surface }}>
         {error && <ErrorText>{error}</ErrorText>}
         {asCheckin && <Txt small muted>Your agent turns check-ins into a post for the group, at most one a day.</Txt>}
+        <PhotoTray photos={photos} disabled={sending} onRemove={(photo) => setPhotos((all) => all.filter((p) => p !== photo))} />
+        {photos.length > 0 && <Txt small muted>Everyone in this chat can see and save your photos. We remove where they were taken.</Txt>}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel="Add photos"
+            disabled={sending || picking || asCheckin || photos.length >= MAX_PHOTOS}
+            onPress={addPhotos}
+            style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface, opacity: picking || asCheckin ? 0.5 : 1 }}
+          >
+            <Text style={{ fontSize: 16 }}>📷</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel="Check-in"
+            disabled={photos.length > 0}
             accessibilityState={{ selected: asCheckin }}
             onPress={() => setAsCheckin((v) => !v)}
             style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: asCheckin ? c.accent : c.border, backgroundColor: asCheckin ? c.accentSoft : c.surface }}
@@ -283,7 +325,7 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
           <TextInput
             value={text}
             onChangeText={setText}
-            placeholder={asCheckin ? "What happened? e.g. ran my first 10K" : `Message ${group.isDirect ? title.split(" ")[0] : "the group"}`}
+            placeholder={asCheckin ? "What happened? e.g. ran my first 10K" : photos.length > 0 ? "Add a caption" : `Message ${group.isDirect ? title.split(" ")[0] : "the group"}`}
             placeholderTextColor={c.text3}
             maxLength={500}
             onSubmitEditing={submit}
@@ -291,14 +333,14 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
             accessibilityLabel={asCheckin ? "Check-in" : "Message"}
             style={{ flex: 1, borderWidth: 1, borderColor: c.border, borderRadius: radius.pill, paddingHorizontal: 14, paddingVertical: 9, color: c.text, backgroundColor: c.bg, fontSize: 15 }}
           />
-          <Button small title={asCheckin ? "Check in" : "Send"} onPress={submit} disabled={sending || !text.trim()} />
+          <Button small title={asCheckin ? "Check in" : "Send"} onPress={submit} disabled={sending || (!text.trim() && photos.length === 0)} />
         </View>
       </View>
     </KeyboardAvoidingView>
   );
 }
 
-function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<number, Person> }) {
+function ChatItem({ item, live, friendById, recent }: { item: FeedItem; live: LiveState; friendById: Map<number, Person>; recent: boolean }) {
   const c = useColors();
   const author = friendById.get(item.friendId);
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);
@@ -321,16 +363,27 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
   }
 
   const mine = item.friendId === live.me?.id;
+  const onDelete = () =>
+    Alert.alert("Delete this photo?", "It's deleted for everyone in the chat. Copies people already saved stay with them.", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: () => deletePhoto(item.id).catch((e) => Alert.alert("The photo wasn't deleted", errorText(e))) },
+    ]);
   const parent = item.replyToId ? live.feed.find((f) => f.id === item.replyToId) : undefined;
   return (
     <View style={{ flexDirection: "row", gap: 8, alignSelf: mine ? "flex-end" : "flex-start", maxWidth: "85%", alignItems: "flex-end" }}>
       {!mine && <Text style={{ fontSize: 20 }}>{author?.avatar || "🙂"}</Text>}
       <View style={{ backgroundColor: mine ? c.accent : c.surface2, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 8, gap: 2, flexShrink: 1 }}>
         {!mine && <Text style={{ fontSize: 12, color: c.text2 }}>{author?.name ?? "Someone"}</Text>}
-        {parent && <Text style={{ fontSize: 12, color: mine ? c.accentInk : c.text2, opacity: 0.8 }}>↪ {parent.text.slice(0, 60)}</Text>}
-        <Text style={{ fontSize: 15, color: mine ? c.accentInk : c.text }}>{item.text}</Text>
+        {parent && <Text style={{ fontSize: 12, color: mine ? c.accentInk : c.text2, opacity: 0.8 }}>↪ {messageText(parent).slice(0, 60)}</Text>}
+        {!!item.photo && <ChatPhoto item={item} from={mine ? "you" : author?.name ?? "someone"} load={recent} />}
+        {!!item.text && <Text style={{ fontSize: 15, color: mine ? c.accentInk : c.text }}>{item.text}</Text>}
         <Text style={{ fontSize: 11, color: mine ? c.accentInk : c.text3, opacity: 0.8 }}>{timeLabel(item)}</Text>
         <Reactions item={item} reactions={reactions} meId={live.me?.id} />
+        {mine && !!item.photo && (
+          <Pressable accessibilityRole="button" hitSlop={8} onPress={onDelete}>
+            <Text style={{ fontSize: 12, color: c.accentInk, textDecorationLine: "underline" }}>Delete photo</Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );

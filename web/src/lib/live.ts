@@ -165,7 +165,7 @@ async function rpc<T = void>(action: string, args: Record<string, unknown> = {})
   return data as T;
 }
 
-const FEED = "id, group_id, friend_id, kind, text, created_by, reply_to_id, created_at";
+const FEED = "id, group_id, friend_id, kind, text, created_by, reply_to_id, created_at, photo, photo_width, photo_height";
 const FEED_LIMIT = 500;
 const CHAT_LIMIT = 200;
 // Messages sent at the same moment can land slightly out of order, so each
@@ -535,6 +535,31 @@ export async function sendMessage(text: string, replyToId = 0) {
   if (!state.group) throw new Error("Open a chat first.");
   await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed", "nudges"); // getting in touch settles a nudge
 }
+
+/** A photo ready to send: a JPEG made by photos.ts, which shrinks it and leaves out where it was taken. */
+export interface PhotoFile {
+  bytes: ArrayBuffer;
+  width: number;
+  height: number;
+}
+
+/** The private place photos are kept. Only people in a photo's chat can download it. */
+export const PHOTO_BUCKET = "chat-photos";
+
+/** Uploads a photo and posts it to a chat. */
+export async function sendPhoto(groupId: number, photo: PhotoFile, caption = "") {
+  const name = await act<string>("start_photo", { group_id: groupId });
+  // Names are never reused, so devices can keep their copy for a week.
+  const { error } = await supabase.storage.from(PHOTO_BUCKET).upload(name, photo.bytes, { contentType: "image/jpeg", cacheControl: "604800" });
+  if (error) throw new Error(`The photo didn't upload (${message(error)}). Try again.`);
+  await act("send_photo", { photo: name, width: photo.width, height: photo.height, text: caption }, "feed", "nudges");
+}
+
+/** Takes back a photo I sent, for everyone. */
+export const deletePhoto = (feedItemId: number) => act("delete_photo", { feed_item_id: feedItemId }, "social", "reactions");
+
+/** A message in a line of text. */
+export const messageText = (item: FeedItem) => (item.photo ? `📷 ${item.text || "Photo"}` : item.text);
 
 export const sendFriendRequest = (toId: number) => act("send_friend_request", { to_id: toId }, "social");
 

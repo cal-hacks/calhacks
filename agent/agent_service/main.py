@@ -39,6 +39,7 @@ settings = load_settings()
 
 CALENDAR_POLL_SECONDS = 60
 NUDGE_POLL_SECONDS = 3600
+PHOTO_POLL_SECONDS = 3600
 
 
 async def refresh_calendars(app: FastAPI) -> None:
@@ -61,6 +62,24 @@ async def find_nudges(app: FastAPI) -> None:
             await app.state.db.call("find_nudges")
         except Exception:
             log.exception("Couldn't look for nudges")
+
+
+async def delete_photos(db: Db) -> None:
+    """Deletes the files of chat photos nobody can see any more (supabase/migrations/*_chat_photos.sql)."""
+    if names := await db.call("photos_to_delete"):
+        await db.remove_files("chat-photos", names)
+        log.info("Deleted %d chat photos no longer in use", len(names))
+
+
+async def clean_up_photos(app: FastAPI) -> None:
+    wait = 60
+    while True:
+        await asyncio.sleep(wait)
+        wait = PHOTO_POLL_SECONDS
+        try:
+            await delete_photos(app.state.db)
+        except Exception:
+            log.exception("Couldn't delete old photos")
 
 
 @asynccontextmanager
@@ -92,7 +111,8 @@ async def lifespan(app: FastAPI):
     app.state.http = app.state.google
     contact = settings.public_url if settings.public_url.startswith("https://") else "https://waggle-ai.onrender.com"
     app.state.pusher = Pusher(app.state.db, app.state.http, contact)
-    background = [asyncio.create_task(job) for job in (refresh_calendars(app), find_nudges(app), app.state.pusher.run())]
+    jobs = (refresh_calendars(app), find_nudges(app), clean_up_photos(app), app.state.pusher.run())
+    background = [asyncio.create_task(job) for job in jobs]
     yield
     for task in background:
         task.cancel()

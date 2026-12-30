@@ -23,6 +23,7 @@ export function SafetyButton({ person, about, label = "Block or report" }: { per
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const first = firstName(person.name);
+  const thing = about?.photo ? "photo" : "message";
 
   const run = async (job: () => Promise<unknown>) => {
     setBusy(true);
@@ -43,7 +44,7 @@ export function SafetyButton({ person, about, label = "Block or report" }: { per
     });
   };
   const block = () => {
-    if (!confirm(`Block ${person.name}? You'll stop being friends, your 1:1 chat is deleted, and you won't see what they write in groups. They aren't told.`)) return;
+    if (!confirm(`Block ${person.name}? You'll stop being friends, your 1:1 chat is deleted, and you won't see what they write or the photos they send in groups. They aren't told.`)) return;
     void run(() => blockPerson(person.id));
   };
 
@@ -61,7 +62,7 @@ export function SafetyButton({ person, about, label = "Block or report" }: { per
       ) : (
         <form className="stack-sm" onSubmit={report}>
           <label className="field">
-            <span>{about ? "Report this message" : `Report ${first}`}</span>
+            <span>{about ? `Report this ${thing}` : `Report ${first}`}</span>
             <select className="input" value={reason} onChange={(e) => setReason(e.target.value)}>
               <option value="">Pick a reason</option>
               {REASONS.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
@@ -69,7 +70,7 @@ export function SafetyButton({ person, about, label = "Block or report" }: { per
           </label>
           <textarea className="input" rows={2} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything else we should know (optional)" aria-label="Details" />
           <p className="small muted">
-            Goes to the people who run {APP_NAME}{about ? ", with a copy of the message" : ""}. If anyone is in danger, call your local emergency number.
+            Goes to the people who run {APP_NAME}{about ? `, with a copy of the ${thing}` : ""}. If anyone is in danger, call your local emergency number.
           </p>
           <button className="btn btn-secondary btn-sm self-start" disabled={busy || !reason}>Send report</button>
         </form>

@@ -214,8 +214,8 @@ class Director:
 
         rows = await self.db.select("feed_item", "id, friend_id, text, created_by, kind", group_id=chat, latest=40)
         recent = [r for r in rows if r["id"] <= about["id"]][-10:]
-        convo = "\n".join(f"{who(r)}: {r['text']}" for r in recent)
-        convo += f"\n\nReply to this last line, from {who(about)}: {about['text']}"
+        convo = "\n".join(f"{who(r)}: {r['text'] or '(sent a photo)'}" for r in recent)
+        convo += f"\n\nReply to this last line, from {who(about)}: {about['text'] or '(sent a photo)'}"
         with spending_on("demo_cast"):
             reply = await self.llm.write(VOICE_SYSTEM.format(voice=persona.voice), convo, model=VISION_MODEL)
         reply = (reply or "").strip().strip('"').splitlines()[0] if reply else ""

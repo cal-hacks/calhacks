@@ -11,10 +11,10 @@ import { devHost } from "./devHost";
 
 // Default: the local stand-in (supabase/dev) on the Mac running Expo's dev
 // server, as this device can reach it (see devHost.ts).
-const URL = process.env.EXPO_PUBLIC_SUPABASE_URL || `http://${devHost()}:54321`;
-const KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_local";
+export const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || `http://${devHost()}:54321`;
+export const SUPABASE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_local";
 
-export const supabase = createClient(URL, KEY, { auth: { storage: AsyncStorage, detectSessionInUrl: false } });
+export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { storage: AsyncStorage, detectSessionInUrl: false } });
 
 /** Email and password sign-in, for development and tests. People use Google. */
 export const EMAIL_LOGIN = __DEV__ || process.env.EXPO_PUBLIC_EMAIL_LOGIN === "1";

@@ -78,6 +78,12 @@ class Db:
                 break
         return [_decode(row) for row in (reversed(rows) if latest else rows)]
 
+    async def remove_files(self, bucket: str, names: list[str]) -> None:
+        """Deletes files from Supabase Storage, which SQL can't do."""
+        url = f"{self._base.removesuffix('/rest/v1')}/storage/v1/object/{bucket}"
+        r = await self._http.request("DELETE", url, json={"prefixes": names}, headers=self._headers)
+        r.raise_for_status()
+
     async def newest(self, table: str) -> int:
         """The highest id in a table, or 0 if it's empty."""
         rows = await self.select(table, "id", latest=1)
