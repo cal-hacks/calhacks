@@ -1,6 +1,6 @@
 // A stand-in for the Supabase project on your own machine: `npm run dev`.
 //
-// It speaks just enough of Supabase's sign-in, database and live-update APIs
+// It speaks just enough of Supabase's sign-in, database, storage and live-update APIs
 // for our apps and agents, on top of a real Postgres running in this process,
 // with the real migration and the demo cast. Everything is in memory, so a
 // restart starts over. It's for development only: the keys below are public.
@@ -164,6 +164,34 @@ async function rpc(who: Who, action: string, args: Record<string, unknown>) {
   return fn.nothing ? undefined : out;
 }
 
+// ---------- photos (/storage/v1) ----------
+
+const files = new Map<string, Buffer>();
+
+/** The database's own rules on storage.objects decide who may add and see files. */
+async function storage(method: string, path: string, who: Who, body: Buffer): Promise<Buffer | object> {
+  const [, bucket, name] = /^object\/(?:authenticated\/)?([^/]+)\/?(.*)$/.exec(path) ?? [];
+  const key = `${bucket}/${name}`;
+  if (method === 'POST' && name) {
+    await asJson(who, 'insert into storage.objects (bucket_id, name, owner_id, metadata) values ($1, $2, $3, $4)',
+      [bucket, name, who.uid ?? null, JSON.stringify({ size: body.length })]);
+    files.set(key, body);
+    return { Id: key, Key: key };
+  }
+  if (method === 'GET' && name) {
+    const found = await asJson(who, 'select to_json(name)::text as out from storage.objects where bucket_id = $1 and name = $2', [bucket, name]);
+    if (!found || !files.has(key)) throw new Refused(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+    return files.get(key)!;
+  }
+  if (method === 'DELETE' && who.role === 'service_role') {
+    const { prefixes } = JSON.parse(String(body)) as { prefixes: string[] };
+    await db.query('delete from storage.objects where bucket_id = $1 and name = any ($2)', [bucket, prefixes]);
+    for (const p of prefixes) files.delete(`${bucket}/${p}`);
+    return prefixes.map(p => ({ name: p }));
+  }
+  throw new Refused(404, { message: `The local stand-in doesn't do ${method} /storage/v1/${path}` });
+}
+
 // ---------- live updates (/realtime/v1) ----------
 
 const joined = new Map<WebSocket, Set<string>>();
@@ -224,17 +252,19 @@ await db.listen('changed', broadcast);
 const server = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ?? '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.end();
   let status = 200;
   let out: unknown;
   try {
-    let text = '';
-    for await (const chunk of req) text += chunk;
-    const body = text ? JSON.parse(text) : {};
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks);
     const url = new URL(req.url!, 'http://localhost');
     const [, service, , ...rest] = url.pathname.split('/');
-    if (service === 'auth') out = await auth(rest.join('/'), url, req, body);
+    const body = service !== 'storage' && raw.length ? JSON.parse(String(raw)) : {};
+    if (service === 'storage') out = await storage(req.method!, rest.join('/'), caller(req), raw);
+    else if (service === 'auth') out = await auth(rest.join('/'), url, req, body);
     else if (service === 'rest' && rest[0] === 'rpc') out = await rpc(caller(req), rest[1], body);
     else if (service === 'rest' && req.method === 'GET') out = await select(caller(req), rest[0], url.searchParams);
     else throw new Refused(404, { message: `The local stand-in doesn't do ${req.method} ${url.pathname}` });
@@ -243,6 +273,10 @@ const server = createServer(async (req, res) => {
     if (!(e instanceof Refused)) console.error(e);
     status = e instanceof Refused ? e.status : 500;
     out = e instanceof Refused ? e.body : { message: String(e) };
+  }
+  if (Buffer.isBuffer(out)) {
+    res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    return res.end(out);
   }
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(out === undefined ? undefined : JSON.stringify(out));

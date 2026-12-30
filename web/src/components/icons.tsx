@@ -42,3 +42,5 @@ export const CalendarIcon = (p: IconProps) => (
   <Svg {...p}><rect x="3.5" y="5" width="17" height="15" rx="2.5" /><path d="M3.5 10h17M8 3v4M16 3v4" /></Svg>
 );
 export const PlusIcon = (p: IconProps) => <Svg strokeWidth={2.6} {...p}><path d="M12 5v14M5 12h14" /></Svg>;
+export const PhotoIcon = (p: IconProps) => <Svg {...p}><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><circle cx="9" cy="10" r="1.6" /><path d="M4 17l5-4 3.5 2.5L16 12l4.5 4" /></Svg>;
+export const CloseIcon = (p: IconProps) => <Svg strokeWidth={2.6} {...p}><path d="M6 6l12 12M18 6L6 18" /></Svg>;

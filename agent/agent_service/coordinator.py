@@ -57,10 +57,11 @@ async def digest(llm: Llm, updates: list[FriendUpdate]) -> str:
 
 
 async def recent_messages(db: Db, group_id: int, friends: list[Friend], limit: int = 20) -> list[str]:
-    """The chat's last messages as 'Maya: text', oldest first, so ideas fit the conversation."""
+    """The chat's last messages as 'Maya: text', oldest first, so ideas fit the conversation.
+    Photos themselves are never read, only their captions."""
     rows = await db.select("feed_item", "id, friend_id, text", group_id=group_id, kind="message", latest=limit)
     who = {f.id: f.name.split()[0] for f in friends}
-    return [f"{who.get(r['friend_id'], 'Someone')}: {r['text']}" for r in rows]
+    return [f"{who.get(r['friend_id'], 'Someone')}: {r['text'] or '(sent a photo)'}" for r in rows]
 
 
 def plan_title(ideas: list[Idea]) -> str:

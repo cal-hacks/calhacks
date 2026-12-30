@@ -81,7 +81,7 @@
 .bubble-row { display: flex; gap: 8px; align-items: flex-end; max-width: 80%; }
 .bubble-row.mine { align-self: flex-end; }
 .bubble {
-  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
+  min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
   background: var(--paper); border: 2px solid var(--ink); border-radius: 16px 16px 16px 4px; overflow-wrap: anywhere;
 }
 .bubble-row.mine .bubble { background: var(--honey); border-radius: 16px 16px 4px 16px; }
@@ -119,6 +119,21 @@
 .composer { display: flex; gap: 8px; align-items: center; }
 .composer .input { flex: 1; min-width: 0; }
 .chip-on { background: var(--honey); }
+.chat-photo {
+  position: relative; display: grid; place-items: center; max-width: 100%; margin: 4px 0; padding: 0; overflow: hidden;
+  background: var(--card); color: var(--ink); border: 2px solid var(--ink); border-radius: 12px; cursor: pointer;
+}
+.chat-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.photo-large { max-width: 100vw; max-height: 100dvh; padding: 0; border: 0; background: none; text-align: center; }
+.photo-large::backdrop { background: rgb(0 0 0 / 0.85); }
+.photo-large img { display: block; max-width: 96vw; max-height: calc(100dvh - 90px); margin: 0 auto 12px; border-radius: 8px; }
+.photo-tray { display: flex; gap: 10px; margin: 0; padding: 8px 8px 0 0; list-style: none; overflow-x: auto; }
+.photo-tray li { position: relative; flex-shrink: 0; }
+.photo-tray img { display: block; width: 72px; height: 72px; object-fit: cover; border: 2px solid var(--ink); border-radius: 12px; }
+.photo-remove {
+  position: absolute; top: -8px; right: -8px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  background: var(--card); color: var(--ink); border: 2px solid var(--ink); border-radius: 50%; cursor: pointer;
+}
 
 /* ---------- share page ---------- */
 .consent-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 2px dashed var(--divider-dashed); }

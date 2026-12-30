@@ -51,6 +51,14 @@ it stops. The apps use it by default in development.
 - **Blocks and reports:** `block_person()` ends the friendship; row level security
   then hides the other's messages in shared groups. Read reports in the SQL Editor:
   `select r.*, a.username as reporter, b.username as about from report r join friend a on a.id = r.reporter_id join friend b on b.id = r.about_id order by r.id desc;`
+- **Photos in chats:** files are in the private Storage bucket `chat-photos`, as
+  `<chat id>/<random>.jpg`. `start_photo()` gives a name, the app uploads the file, and
+  `send_photo()` posts it. `can_see_photo()` checks every download: you must be in the
+  chat and not have blocked the sender. SQL can't delete files, so the agent service
+  deletes the ones `photos_to_delete()` finds, every hour. Limits: 2 MB a file, 50 a
+  day each, and 900 MB in all, because the free plan holds 1 GB (raise it in
+  `app.photo_problem()` on a bigger plan). A report's `photo` is the file to open under
+  Storage in the dashboard; delete the report once it's dealt with, or the file stays.
 - **Goals:** a person's goals and history are in `my_goal` and `goal_log`, which
   only they can read. `sync_goals()` saves what changed on a device and returns
   everything. Goals the agents may share also get a row in `goal`, with this

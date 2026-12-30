@@ -25,21 +25,20 @@ export function DidYouGo() {
   const what = plan.label.split(" · ").slice(0, -1).join(" · ") || plan.label;
   const when = plan.startsAt.toLocaleDateString(undefined, { weekday: "long" });
 
+  const open = (draft?: string) => {
+    setAnswered(null);
+    openChat(group.id, draft);
+    navigate("/group");
+  };
+
   if (answered) {
     const draft = answered.went ? "That was fun! When can we catch up again?" : "Sorry I missed it! Can we find another time to catch up?";
     return (
       <section className="banner" aria-label="Plan the next one">
-        <strong>{answered.went ? "Love it! 🎉 Want to plan the next one?" : "No worries. Want to find another time?"}</strong>
+        <strong>{answered.went ? "Love it! 🎉 Got photos to share, or want to plan the next one?" : "No worries. Want to find another time?"}</strong>
         <div className="row-actions wrap">
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => {
-              setAnswered(null);
-              openChat(group.id, draft);
-              navigate("/group");
-            }}
-          >
+          {answered.went && <button type="button" className="btn btn-primary btn-sm" onClick={() => open()}>Share photos</button>}
+          <button type="button" className={`btn btn-sm ${answered.went ? "btn-secondary" : "btn-primary"}`} onClick={() => open(draft)}>
             Write to {chatTitle(live, group)}
           </button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAnswered(null)}>Not now</button>
