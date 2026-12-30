@@ -636,7 +636,9 @@ describe('a plan anyone can vote on', () => {
     call(who, 'vote_shared_plan', { token, guest: key(n), name, option_id });
   const make = async (p: Person = maya) => {
     const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [
-      { label: 'Tacos', detail: "El Farolito · Everyone's free for 3h+; after Jordan's deadlines", startsAt: '2027-01-02T02:00:00Z' }, { label: 'Ramen' }] });
+      { label: 'Tacos', detail: "Maya and Sam can celebrate Sam's exams. · About $10–15 each · Everyone's free for 3h+; after Jordan's deadlines",
+        startsAt: '2027-01-02T02:00:00Z', link: 'https://tacos.example/book', mapLink: 'https://maps.example/?q=tacos' },
+      { label: 'Ramen', detail: "Jordan's favorite. · Free · Evening or weekend, not checked against calendars" }] });
     const [a, b] = (await all('select id from plan_option where plan_id = $1 order by id', [id])).map(o => o.id);
     return { id, a, b, token: await call(p.who, 'share_plan', { plan_id: id }) };
   };
@@ -647,8 +649,9 @@ describe('a plan anyone can vote on', () => {
     await call(sam.who, 'vote_plan', { plan_id: id, option_id: a });
     const page = await open(token);
     expect(page).toEqual({ title: 'Dinner', status: 'open', from: 'Maya', chat: null, my_option: null, my_name: null, options: [
-      { id: a, label: 'Tacos', detail: 'El Farolito', starts_at: expect.stringContaining('2027-01-02'), won: false, votes: 1 },
-      { id: expect.any(Number), label: 'Ramen', detail: '', starts_at: null, won: false, votes: 0 }] });
+      { id: a, label: 'Tacos', detail: 'About $10–15 each', starts_at: expect.stringContaining('2027-01-02'), won: false, votes: 1,
+        link: 'https://tacos.example/book', map_link: 'https://maps.example/?q=tacos' },
+      { id: expect.any(Number), label: 'Ramen', detail: 'Free', starts_at: null, won: false, votes: 0, link: '', map_link: '' }] });
     expect((await open(token, '', maya.who)).chat).toBe(group);
     expect(await open(key(1))).toBeNull();
   });

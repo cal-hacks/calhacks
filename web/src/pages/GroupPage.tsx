@@ -25,6 +25,7 @@ import { Avatar } from "../components/Avatar";
 import { GroupPreferences } from "../components/GroupPreferences";
 import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
+import { PlanLinks } from "../components/PlanLinks";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
 import { SafetyButton } from "../components/Safety";
@@ -434,12 +435,7 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
                 ))}
               </span>
             </button>
-            {plan.status !== "cancelled" && (o.link || o.mapLink) && (
-              <span className="plan-links small">
-                {o.link && <a href={o.link} target="_blank" rel="noopener noreferrer" aria-label={`Details and booking for ${o.label}`}>Details & booking ↗</a>}
-                {o.mapLink && <a href={o.mapLink} target="_blank" rel="noopener noreferrer" aria-label={`Map for ${o.label}`}>Map ↗</a>}
-              </span>
-            )}
+            {plan.status !== "cancelled" && <PlanLinks label={o.label} link={o.link} mapLink={o.mapLink} />}
           </div>
         );
       })}
