@@ -30,10 +30,17 @@ it stops. The apps use it by default in development.
 - **Doing:** nobody writes to tables. Apps call actions (`send_message`,
   `vote_plan`, ...), which check the rules. A refusal has code `P0001` and a
   message meant for people.
+- **Did you go?:** `plans_to_check()` lists locked-in plans from the day after until
+  you answer or a week passes. Answers stay private. To see how plans turn out,
+  run this in the SQL Editor: `select plan_id, count(*) filter (where went) as went,
+  count(*) filter (where not went) as missed from plan_outcome group by 1;`
 - **Live updates:** when something changes, the database sends `{"what": "feed"}`
   (or `reactions`, `plans`, `social`, `me`, `goals`, `reminders`, `agents`) to the private channel
   `friend:<id>` of everyone who may see it, and the app reads that part again.
   The content itself never goes over the channel.
+- **Plan page:** `share_plan()` makes the token in `/plan/<token>`. `shared_plan()` and
+  `vote_shared_plan()` are the only functions signed-out callers may use; both need
+  that token and reach only that plan. `web/api/plan.js` adds the link preview.
 - **Notifications:** triggers queue who should hear about what in `app.push`. The
   agent service calls `claim_pushes()` every few seconds, sends what's due, and
   settles it with `finish_pushes()`. Quiet hours, mutes, bundling and wording
@@ -41,6 +48,9 @@ it stops. The apps use it by default in development.
 - **Invite links:** `create_invite()` makes the token in `/join/<token>`. Opening one
   needs an account, so signed-out callers still get nothing. Links last 14 days
   from when they were last shared.
+- **Blocks and reports:** `block_person()` ends the friendship; row level security
+  then hides the other's messages in shared groups. Read reports in the SQL Editor:
+  `select r.*, a.username as reporter, b.username as about from report r join friend a on a.id = r.reporter_id join friend b on b.id = r.about_id order by r.id desc;`
 - **Goals:** a person's goals and history are in `my_goal` and `goal_log`, which
   only they can read. `sync_goals()` saves what changed on a device and returns
   everything. Goals the agents may share also get a row in `goal`, with this

@@ -9,10 +9,12 @@ import {
   type FriendGroup,
   type FriendSettings,
   type Friendship,
+  type GuestVote,
   type HiddenGoal,
   type Holiday,
   type LiveGoal,
   type Membership,
+  type PastPlan,
   type Person,
   type Plan,
   type PlanOption,
@@ -63,6 +65,7 @@ export interface LiveState {
   plans: Plan[];
   options: PlanOption[];
   votes: PlanVote[];
+  guestVotes: GuestVote[];
   /** My own shared goals. */
   goals: LiveGoal[];
   myConsent: Consent[];
@@ -70,6 +73,8 @@ export interface LiveState {
   /** What I share with each friend I've chosen for. */
   sharing: SharingRule[];
   hiddenGoals: HiddenGoal[];
+  /** Plans to ask me about: "Did you go?" */
+  pastPlans: PastPlan[];
   /** Birthdays and holidays in the next week. */
   reminders: Reminder[];
   /** Undefined until loaded. */
@@ -92,10 +97,12 @@ const EMPTY: LiveState = {
   plans: [],
   options: [],
   votes: [],
+  guestVotes: [],
   goals: [],
   myConsent: [],
   sharing: [],
   hiddenGoals: [],
+  pastPlans: [],
   reminders: [],
   holidays: [],
 };
@@ -194,12 +201,13 @@ const PARTS = {
     return { reactions: await rows<Reaction>(newest("reaction", "id, feed_item_id, friend_id, emoji", 1000)) };
   },
   async plans() {
-    const [plans, options, votes] = await Promise.all([
+    const [plans, options, votes, guestVotes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
-      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail", 300)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at, link, map_link", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
+      rows<GuestVote>(newest("guest_vote", "id, plan_id, option_id, name", 1000)),
     ]);
-    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };
+    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse(), guestVotes: guestVotes.reverse() };
   },
   async me() {
     const [goals, myConsent, settings, sharing, hiddenGoals] = await Promise.all([
@@ -216,6 +224,7 @@ const PARTS = {
     return {};
   },
   async reminders() {
+    void reload("pastPlans").catch(warn("past plans")); // due at the same times
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
       rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
@@ -223,6 +232,9 @@ const PARTS = {
     ]);
     // Choices still being saved are newer than what was just read.
     return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
+  async pastPlans() {
+    return { pastPlans: await rows<PastPlan>(supabase.rpc("plans_to_check")) };
   },
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
@@ -519,6 +531,28 @@ export const acceptFriendRequest = (fromId: number) => act("accept_friend_reques
 /** Decline, cancel or unfriend. */
 export const removeFriend = (friendId: number) => act("remove_friend", { friend_id: friendId }, "social");
 
+export interface BlockedPerson {
+  id: number;
+  username: string;
+  name: string;
+  avatar: string;
+}
+
+export const myBlocks = () => act<BlockedPerson[]>("my_blocks", {});
+
+/** Ends the friendship and 1:1 chat, and hides what they write in groups. */
+export async function blockPerson(friendId: number) {
+  const chat = directChatWith(friendId);
+  await act("block_person", { friend_id: friendId }, "social", "reactions", "me");
+  if (chat && chat.id === openGroupId) openChat(null);
+}
+
+export const unblockPerson = (friendId: number) => act("unblock_person", { friend_id: friendId }, "social", "reactions");
+
+/** Tells whoever runs Waggle about someone, or one of their messages. */
+export const reportPerson = (friendId: number, reason: string, note: string, feedItemId = 0) =>
+  act("report_person", { friend_id: friendId, reason, note, feed_item_id: feedItemId });
+
 /** Make a group chat of friends and open it. */
 export async function createGroup(name: string, friendIds: number[]) {
   openChat(await act<number>("create_group", { name, friend_ids: friendIds }, "social"));
@@ -564,8 +598,23 @@ export const toggleReaction = (feedItemId: number, emoji: string) =>
 
 export const votePlan = (planId: number, optionId: number) => act("vote_plan", { plan_id: planId, option_id: optionId }, "plans");
 
+/** The token of a plan's link, which anyone can open and vote with (/plan/<token>). */
+export const sharePlan = (planId: number) => act<string>("share_plan", { plan_id: planId });
+
 /** Call off an open plan (anyone in the chat can), so a new one can be made. */
 export const cancelPlan = (planId: number) => act("cancel_plan", { plan_id: planId }, "plans");
+
+/** Whether I went to a plan (null: rather not say). My friends don't see it. */
+export async function answerPlan(planId: number, went: boolean | null) {
+  const before = state.pastPlans;
+  set({ pastPlans: before.filter((p) => p.planId !== planId) });
+  try {
+    await act("answer_plan", { plan_id: planId, went }, "pastPlans");
+  } catch (e) {
+    set({ pastPlans: before });
+    throw e;
+  }
+}
 
 /** What a source may be used for: shared as highlights, planning only, or off. */
 export const setConsent = (source: string, shareLevel: Consent["shareLevel"]) =>

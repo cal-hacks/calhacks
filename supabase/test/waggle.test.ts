@@ -30,12 +30,12 @@ describe('privacy', () => {
     expect(open).toEqual([]);
   });
 
-  test('signed-out callers can read and call nothing', async () => {
+  test('signed-out callers can read nothing, and call only the shared plan page', async () => {
     for (const { tablename } of await all("select tablename from pg_tables where schemaname = 'public'")) {
       await expect(as(signedOut, `select * from public.${tablename}`), tablename).rejects.toThrow(/permission denied/);
     }
-    const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute')");
-    expect(open).toEqual([]);
+    const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('anon', oid, 'execute') order by 1");
+    expect(open.map(f => f.proname)).toEqual(['shared_plan', 'vote_shared_plan']);
     const helpers = await all("select proname from pg_proc where pronamespace = 'app'::regnamespace and has_function_privilege('anon', oid, 'execute')");
     expect(helpers).toEqual([]);
   });
@@ -51,11 +51,11 @@ describe('privacy', () => {
       and has_table_privilege('authenticated', 'public.' || tablename, 'insert, update, delete, truncate')`);
     expect(writable).toEqual([]);
     const helpers = await all("select proname from pg_proc where pronamespace = 'app'::regnamespace and has_function_privilege('authenticated', oid, 'execute') order by 1");
-    expect(helpers.map(f => f.proname)).toEqual(['me', 'my_groups']);
+    expect(helpers.map(f => f.proname)).toEqual(['me', 'my_blocks', 'my_groups']);
   });
 
   test('data only the agent service needs is hidden from everyone else', async () => {
-    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret', 'held_post', 'reminder_hidden']) {
+    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret', 'held_post', 'reminder_hidden', 'block', 'report']) {
       await expect(seen(maya, t), t).rejects.toThrow(/permission denied/);
     }
   });
@@ -629,6 +629,98 @@ describe('plans', () => {
   });
 });
 
+describe('a plan anyone can vote on', () => {
+  const key = (n: number) => String(n).padStart(32, '0');
+  const open = (token: string, guest = '', who: Who = signedOut) => call(who, 'shared_plan', { token, guest });
+  const vote = (token: string, n: number, option_id: number, name = `Guest ${n}`, who: Who = signedOut) =>
+    call(who, 'vote_shared_plan', { token, guest: key(n), name, option_id });
+  const make = async (p: Person = maya) => {
+    const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [
+      { label: 'Tacos', detail: "Maya and Sam can celebrate Sam's exams. · About $10–15 each · Everyone's free for 3h+; after Jordan's deadlines",
+        startsAt: '2027-01-02T02:00:00Z', link: 'https://tacos.example/book', mapLink: 'https://maps.example/?q=tacos' },
+      { label: 'Ramen', detail: "Jordan's favorite. · Free · Evening or weekend, not checked against calendars" }] });
+    const [a, b] = (await all('select id from plan_option where plan_id = $1 order by id', [id])).map(o => o.id);
+    return { id, a, b, token: await call(p.who, 'share_plan', { plan_id: id }) };
+  };
+  const status = async (id: number) => (await all('select status from plan where id = $1', [id]))[0].status;
+
+  test('shows the plan and nothing about the chat or anyone’s calendar', async () => {
+    const { token, a, id } = await make();
+    await call(sam.who, 'vote_plan', { plan_id: id, option_id: a });
+    const page = await open(token);
+    expect(page).toEqual({ title: 'Dinner', status: 'open', from: 'Maya', chat: null, my_option: null, my_name: null, options: [
+      { id: a, label: 'Tacos', detail: 'About $10–15 each', starts_at: expect.stringContaining('2027-01-02'), won: false, votes: 1,
+        link: 'https://tacos.example/book', map_link: 'https://maps.example/?q=tacos' },
+      { id: expect.any(Number), label: 'Ramen', detail: 'Free', starts_at: null, won: false, votes: 0, link: '', map_link: '' }] });
+    expect((await open(token, '', maya.who)).chat).toBe(group);
+    expect(await open(key(1))).toBeNull();
+  });
+
+  test('a guest votes with just a name, and can change it', async () => {
+    const { token, a, b, id } = await make();
+    await vote(token, 1, a, ' Lee ');
+    await vote(token, 1, b, 'Lee');
+    expect(await open(token, key(1))).toMatchObject({ my_option: b, my_name: 'Lee', options: [{ votes: 0 }, { votes: 1 }] });
+    expect(await open(token, key(2))).toMatchObject({ my_option: null });
+    expect(await as(sam.who, 'select plan_id, option_id, name from guest_vote')).toEqual([{ plan_id: id, option_id: b, name: 'Lee' }]);
+    await expect(as(sam.who, 'select guest from guest_vote')).rejects.toThrow(/permission denied/);
+    expect(await as((await signUp('nina')).who, 'select id from guest_vote')).toEqual([]);
+    await expect(vote(token, 1, b, '  ')).rejects.toThrow(/name/);
+    await expect(vote(token, 1, 0)).rejects.toThrow(/no such option/);
+    await expect(vote(token, 1, a, 'Sam', sam.who)).rejects.toThrow(/in the chat/);
+  });
+
+  test('guests count, but can’t lock in a plan the chat isn’t for', async () => {
+    const members = (await all('select count(*)::int as n from membership where group_id = $1', [group]))[0].n;
+    expect(members).toBe(5);
+    const { token, a, id } = await make();
+    await call(maya.who, 'vote_plan', { plan_id: id, option_id: a });
+    for (let n = 1; n <= 8; n++) await vote(token, n, a);
+    expect(await status(id)).toBe('open'); // 9 of 13, but only one of the chat
+    await call(sam.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('open');
+    await call(jordan.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('confirmed');
+    expect((await open(token)).options[0]).toMatchObject({ won: true, votes: 11 });
+    await expect(vote(token, 9, a)).rejects.toThrow(/confirmed/);
+  });
+
+  test('guests who disagree raise the bar', async () => {
+    const { token, a, b, id } = await make();
+    for (let n = 1; n <= 2; n++) await vote(token, n, b);
+    for (const p of [maya, sam, jordan]) await call(p.who, 'vote_plan', { plan_id: id, option_id: a });
+    expect(await status(id)).toBe('open'); // 3 of 7
+    await vote(token, 1, a);
+    expect(await status(id)).toBe('confirmed'); // 4 of 7
+  });
+
+  test('links are the chat’s to share, expire, and stop if the sharer leaves', async () => {
+    const nina = await signUp('nina');
+    const { token, a, id } = await make();
+    await expect(call(nina.who, 'share_plan', { plan_id: id })).rejects.toThrow(/no such plan/);
+    expect(await call(sam.who, 'share_plan', { plan_id: id })).toBe(token);
+    await call(sam.who, 'leave_group', { group_id: group });
+    expect(await open(token)).toBeNull();
+    expect(await call(maya.who, 'share_plan', { plan_id: id })).toBe(token);
+    await all('update app.plan_link set expires_at = now()');
+    expect(await open(token)).toBeNull();
+    await expect(vote(token, 1, a)).rejects.toThrow(/no longer works/);
+    expect(await call(maya.who, 'share_plan', { plan_id: id })).not.toBe(token);
+    await call(maya.who, 'cancel_plan', { plan_id: id });
+    await expect(call(maya.who, 'share_plan', { plan_id: id })).rejects.toThrow(/cancelled/);
+  });
+
+  test('the chat hears about a guest’s vote, and a plan takes 30 guests', async () => {
+    const { token, a, id } = await make();
+    await all('delete from realtime.messages');
+    await vote(token, 1, a);
+    expect((await all("select distinct payload ->> 'what' as what from realtime.messages")).map(r => r.what)).toEqual(['plans']);
+    await all("insert into guest_vote (plan_id, option_id, name, guest) select $1, $2, 'x', 'g' || n from generate_series(1, 29) n", [id, a]);
+    await expect(vote(token, 2, a)).rejects.toThrow(/all the guests/);
+    await vote(token, 1, a); // someone who already voted still can
+  });
+});
+
 describe('check-on-me nudges', () => {
   const nudge = (about: number, to: number, text = 'Might be a good time to say hi.') =>
     call(agent, 'post_nudge', { about_friend_id: about, to_friend_id: to, text });
@@ -673,6 +765,69 @@ describe('the demo cast', () => {
     for (let i = 0; i < 305; i++) await log(`event ${i}`);
     const rows = await all('select text from agent_event order by id');
     expect([rows.length, rows[0].text, rows.at(-1)!.text]).toEqual([300, 'event 5', 'event 304']);
+  });
+});
+
+describe('blocking and reporting', () => {
+  const block = (a: Person, b: Person) => call(a.who, 'block_person', { friend_id: b.id });
+  const sees = async (a: Person, b: Person) => (await as(a.who, 'select id from public.people()')).some(p => p.id === b.id);
+
+  test('ends the friendship and 1:1, and neither can find or add the other', async () => {
+    const nina = await signUp('nina');
+    const omar = await signUp('omar');
+    await befriend(nina, omar);
+    const link = await call(omar.who, 'create_invite', { group_id: null });
+    await block(nina, omar);
+    expect(await seen(omar, 'friendship')).toEqual([]);
+    expect(await seen(omar, 'friend_group')).toEqual([]);
+    expect(await sees(nina, omar)).toBe(false);
+    expect(await sees(omar, nina)).toBe(false);
+    await expect(call(omar.who, 'send_friend_request', { to_id: nina.id })).rejects.toThrow(/can’t add this person/);
+    await expect(call(nina.who, 'send_friend_request', { to_id: omar.id })).rejects.toThrow(/Unblock them/);
+    for (const [from, to] of [[omar, nina], [nina, omar]]) {
+      const token = await call(from.who, 'create_invite', { group_id: null });
+      await expect(call(to.who, 'accept_invite', { token })).rejects.toThrow(/no longer works/);
+    }
+    expect(link).toBeTruthy();
+    expect(await as(nina.who, 'select username from public.my_blocks()')).toEqual([{ username: 'omar' }]);
+    expect(await as(omar.who, 'select username from public.my_blocks()')).toEqual([]);
+    await call(nina.who, 'unblock_person', { friend_id: omar.id });
+    expect(await seen(nina, 'friendship')).toEqual([]);
+    await befriend(omar, nina);
+  });
+
+  test('in a shared group, you stop seeing them and your agent stops posting about you', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'before' });
+    await block(sam, maya);
+    await call(maya.who, 'send_message', { group_id: group, text: 'after' });
+    await call(sam.who, 'send_message', { group_id: group, text: 'from sam' });
+    expect((await seen(sam, 'feed_item')).filter(f => f.friend_id === maya.id)).toEqual([]);
+    expect((await seen(jordan, 'feed_item')).map(f => f.text)).toEqual(expect.arrayContaining(['before', 'after']));
+    expect((await seen(maya, 'feed_item')).map(f => f.text)).toContain('from sam');
+    expect(await sees(sam, maya)).toBe(true); // still named in the group
+    await expect(call(agent, 'post_feed_item', { group_id: group, friend_id: sam.id, kind: 'highlight', text: 'x', local_date: today(), category: 'checkins' }))
+      .rejects.toThrow(/not shared with everyone/);
+  });
+
+  test('reports are kept for whoever runs Waggle, with the message', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'something mean' });
+    const [item] = await all("select id from feed_item where text = 'something mean'");
+    await call(sam.who, 'report_person', { friend_id: maya.id, reason: 'harassment', note: ' hi ', feed_item_id: item.id });
+    expect(await all('select about_id, reason, note, message from report')).toEqual([{ about_id: maya.id, reason: 'harassment', note: 'hi', message: 'something mean' }]);
+    const nina = await signUp('nina');
+    await expect(call(nina.who, 'report_person', { friend_id: maya.id, reason: 'spam', feed_item_id: item.id })).rejects.toThrow(/no such message/);
+    await expect(call(sam.who, 'report_person', { friend_id: jordan.id, reason: 'spam', feed_item_id: item.id })).rejects.toThrow(/no such message/);
+    await expect(call(sam.who, 'report_person', { friend_id: maya.id, reason: 'boring' })).rejects.toThrow(/pick a reason/);
+    await call(nina.who, 'report_person', { friend_id: maya.id, reason: 'spam' });
+  });
+
+  test('messages and requests have limits', async () => {
+    await all(`insert into feed_item (group_id, friend_id, kind, text, created_by) select $1, $2, 'message', 'x', 'friend' from generate_series(1, 30)`, [group, maya.id]);
+    await expect(call(maya.who, 'send_message', { group_id: group, text: 'one more' })).rejects.toThrow(/very fast/);
+    await call(sam.who, 'send_message', { group_id: group, text: 'fine' });
+    const nina = await signUp('nina');
+    for (let n = 0; n < 30; n++) await call(nina.who, 'send_friend_request', { to_id: (await signUp(`many${n}`)).id });
+    await expect(call(nina.who, 'send_friend_request', { to_id: maya.id })).rejects.toThrow(/lot of requests/);
   });
 });
 
@@ -773,6 +928,38 @@ describe('deleting an account', () => {
   });
 
   test('so does deleting their sign-in from the dashboard', () => leavesNoTrace(nina => all('delete from auth.users where id = $1', [nina.who.uid])));
+});
+
+describe('did you go?', () => {
+  const past = async (ago: string) => {
+    const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [{ label: 'Tacos', startsAt: '2027-01-02T02:00:00Z' }] });
+    const [o] = await all('select id from plan_option where plan_id = $1', [id]);
+    await call(agent, 'confirm_plan', { plan_id: id, option_id: o.id });
+    await all('update plan_option set starts_at = now() - $1::interval where id = $2', [ago, o.id]);
+    return id as number;
+  };
+  const asked = async (p: Person) => (await as(p.who, 'select * from public.plans_to_check()')).map(r => r.plan_id);
+
+  test('asked from the next day for a week, until you answer', async () => {
+    const yesterday = await past('30 hours');
+    await past('9 days');
+    await past('-1 hours');
+    expect(await asked(maya)).toEqual([yesterday]);
+    expect(await asked(await signUp('nina'))).toEqual([]);
+    await call(maya.who, 'answer_plan', { plan_id: yesterday, went: true });
+    await call(sam.who, 'answer_plan', { plan_id: yesterday, went: null }); // rather not say
+    expect(await asked(maya)).toEqual([]);
+    expect(await asked(sam)).toEqual([]);
+    expect(await asked(jordan)).toEqual([yesterday]);
+  });
+
+  test('only plans that locked in and started, in your chats; answers are private', async () => {
+    const done = await past('30 hours');
+    await expect(call(maya.who, 'answer_plan', { plan_id: await past('-1 hours'), went: true })).rejects.toThrow(/no such plan/);
+    await expect(call((await signUp('nina')).who, 'answer_plan', { plan_id: done, went: true })).rejects.toThrow(/no such plan/);
+    await call(maya.who, 'answer_plan', { plan_id: done, went: false });
+    await expect(as(sam.who, 'select * from plan_outcome')).rejects.toThrow(/permission denied/);
+  });
 });
 
 describe('notifications', () => {
@@ -882,10 +1069,27 @@ describe('notifications', () => {
     const [{ hour }] = await all(`select distinct extract(hour from (send_after + interval '2 days 4 minutes') at time zone f.timezone)::int as hour
       from app.push p join friend f on f.id = p.friend_id where p.type = 'plan_tomorrow' and f.id = $1`, [maya.id]);
     expect(hour).toBe(18);
-    await db.query("update app.push set send_after = now() where sent_at is null");
+    await db.query("update app.push set send_after = now() where sent_at is null and type = 'plan_tomorrow'");
     const reminders = await claim('0');
     for (const p of everyone()) expect(to(reminders, p)).toMatchObject([{ body: 'Your plan is tomorrow. Tap for the details.' }]);
   }, 20_000);
+
+  test('the morning after, everyone who hasn’t answered is asked if they went', async () => {
+    const { plan, option } = await propose(new Date(Date.now() + 5 * 86400e3).toISOString());
+    await call(agent, 'confirm_plan', { plan_id: plan, option_id: option });
+    const [asked] = await all(`select extract(hour from send_after at time zone f.timezone)::int as hour,
+      (send_after at time zone f.timezone)::date - (o.starts_at at time zone f.timezone)::date as days
+      from app.push p join friend f on f.id = p.friend_id join plan_option o on o.id = $2 where p.type = 'plan_after' and f.id = $1`, [maya.id, option]);
+    expect(asked).toEqual({ hour: 11, days: 1 });
+    await all("update plan_option set starts_at = now() - interval '1 day' where id = $1", [option]);
+    await call(sam.who, 'answer_plan', { plan_id: plan, went: true });
+    await all("delete from app.push where type <> 'plan_after'");
+    await all('update app.push set send_after = now()');
+    const pushes = await claim('0');
+    expect(to(pushes, maya)).toMatchObject([{ body: 'Did your plan happen? Tap to say.', url: '/' }]);
+    expect(to(pushes, sam)).toEqual([]);
+    expect(JSON.stringify(pushes)).not.toMatch(/Secret dinner|Tacos/);
+  });
 
   test('plans that no longer need you are dropped', async () => {
     const a = await propose();
@@ -921,6 +1125,14 @@ describe('notifications', () => {
     const recap = await claim();
     expect(to(recap, jordan)).toMatchObject([{ title: 'Maya shared a win' }]);
     expect(to(recap, sam)).toEqual([]);
+  });
+
+  test('someone you blocked never sets one off', async () => {
+    await call(sam.who, 'block_person', { friend_id: maya.id });
+    await call(maya.who, 'send_message', { group_id: group, text: 'hey' });
+    const pushes = await claim();
+    expect(to(pushes, sam)).toEqual([]);
+    expect(to(pushes, jordan)).toHaveLength(1);
   });
 
   test('a friend request, unless it was already answered', async () => {
