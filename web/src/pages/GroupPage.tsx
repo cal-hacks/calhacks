@@ -23,8 +23,10 @@ import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { planEvent } from "../lib/calendar";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
+import { GroupPreferences } from "../components/GroupPreferences";
 import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
+import { PlanLinks } from "../components/PlanLinks";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
 import { SafetyButton } from "../components/Safety";
@@ -215,6 +217,7 @@ function AddMembers({ live, group }: { live: LiveState; group: FriendGroup }) {
 
 function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   const [adding, setAdding] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [text, setText] = useState("");
   const [asCheckin, setAsCheckin] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -277,8 +280,11 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
               </span>
             ))}
           </div>
-          <div className="row-actions">
+          <div className="row-actions wrap">
             <MuteButton groupId={group.id} onError={setError} />
+            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={choosing} onClick={() => setChoosing((v) => !v)}>
+              {choosing ? "Close preferences" : "Plan preferences"}
+            </button>
             {!group.isDirect && (<>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding((v) => !v)}>{adding ? "Done" : "Add friends"}</button>
               <button
@@ -295,6 +301,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         </div>
       </header>
       {adding && <AddMembers live={live} group={group} />}
+      {choosing && <GroupPreferences key={group.id} groupId={group.id} />}
 
       <section className="chat" aria-live="polite">
         {live.feed.length === 0 && <p className="empty">No messages yet. Say hi!</p>}
@@ -418,37 +425,38 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
         const maybes = live.maybes.filter((m) => m.optionId === o.id).map((m) => m.friendId);
         const iMight = live.me !== undefined && maybes.includes(live.me.id);
         return (
-          <div key={o.id} className="plan-choice">
-          <button
-            type="button"
-            className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
-            disabled={plan.status !== "open"}
-            onClick={() => run(votePlan(plan.id, o.id))}
-          >
-            <span className="plan-label">{o.label}</span>
-            {o.detail && <span className="small muted">{o.detail}</span>}
-            <span className="plan-voters">
-              {voters(o.id).map((name, i) => (
-                <Avatar key={i} name={name} size={26} />
-              ))}
-              {guests.filter((g) => g.optionId === o.id).map((g) => (
-                <span key={`g${g.id}`} title={`${g.name} (guest)`}><Avatar name={g.name} size={26} pending /></span>
-              ))}
-            </span>
-          </button>
-          {(plan.status === "open" || o.suggestedBy) && (
-            <div className="row-actions wrap plan-maybe">
-              {plan.status === "open" && (
-                <button type="button" className={`chip ${iMight ? "chip-on" : ""}`} aria-pressed={iMight} aria-label={`Maybe: ${o.label}`} onClick={() => run(maybeOption(o.id, !iMight))}>Maybe</button>
-              )}
-              <span className="small muted">
-                {[
-                  plan.status === "open" && maybes.length > 0 && `Maybe: ${maybes.map(who).join(", ")}`,
-                  o.suggestedBy && `Suggested by ${who(o.suggestedBy)}, not checked against calendars`,
-                ].filter(Boolean).join(" · ")}
+          <div key={String(o.id)} className="plan-choice">
+            <button
+              type="button"
+              className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
+              disabled={plan.status !== "open"}
+              onClick={() => run(votePlan(plan.id, o.id))}
+            >
+              <span className="plan-label">{o.label}</span>
+              {o.detail && <span className="small muted">{o.detail}</span>}
+              <span className="plan-voters">
+                {voters(o.id).map((name, i) => (
+                  <Avatar key={i} name={name} size={26} />
+                ))}
+                {guests.filter((g) => g.optionId === o.id).map((g) => (
+                  <span key={`g${g.id}`} title={`${g.name} (guest)`}><Avatar name={g.name} size={26} pending /></span>
+                ))}
               </span>
-            </div>
-          )}
+            </button>
+            {plan.status !== "cancelled" && <PlanLinks label={o.label} link={o.link} mapLink={o.mapLink} />}
+            {(plan.status === "open" || o.suggestedBy) && (
+              <div className="row-actions wrap plan-maybe">
+                {plan.status === "open" && (
+                  <button type="button" className={`chip ${iMight ? "chip-on" : ""}`} aria-pressed={iMight} aria-label={`Maybe: ${o.label}`} onClick={() => run(maybeOption(o.id, !iMight))}>Maybe</button>
+                )}
+                <span className="small muted">
+                  {[
+                    plan.status === "open" && maybes.length > 0 && `Maybe: ${maybes.map(who).join(", ")}`,
+                    o.suggestedBy && `Suggested by ${who(o.suggestedBy)}, not checked against calendars`,
+                  ].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+            )}
           </div>
         );
       })}

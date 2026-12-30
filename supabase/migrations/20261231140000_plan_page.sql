@@ -103,9 +103,11 @@ create function public.shared_plan(p_token text, p_guest text default '') return
     'my_name', (select name from public.guest_vote where plan_id = p.id and guest = app.guest_key(p_guest)),
     'options', (select jsonb_agg(jsonb_build_object(
         'id', o.id, 'label', o.label, 'starts_at', o.starts_at, 'won', p.status = 'confirmed' and o.id = p.confirmed_option_id,
-        -- The last part of a detail can say whose calendar or deadlines it worked around.
-        'detail', (select coalesce(string_agg(part, ' · ' order by n), '') from unnest(string_to_array(o.detail, ' · ')) with ordinality x (part, n)
-                   where part !~ '^(Everyone''s free|Evening or weekend)'),
+        -- Only the price. The rest is written for the chat: it names people, what
+        -- they shared, and whose calendar or deadlines it worked around.
+        'detail', coalesce((select part from unnest(string_to_array(o.detail, ' · ')) with ordinality x (part, n)
+                            where part ~ '^(Free|(About|Up to) \$[0-9–]+ each)$' order by n desc limit 1), ''),
+        'link', o.link, 'map_link', o.map_link,
         'votes', (select count(*) from public.plan_vote where option_id = o.id) + (select count(*) from public.guest_vote where option_id = o.id)
       ) order by o.id) from public.plan_option o where o.plan_id = p.id))
   from public.plan p where p.id = app.linked_plan(p_token);

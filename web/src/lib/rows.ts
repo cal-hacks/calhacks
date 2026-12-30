@@ -69,6 +69,10 @@ export interface PlanOption {
   label: string;
   detail: string;
   startsAt: Date | null;
+  /** A page to book or read more; "" if there isn't one. */
+  link: string;
+  /** Where it is, for places; "" otherwise. */
+  mapLink: string;
   /** The friend who suggested this time; null if an agent did. */
   suggestedBy: number | null;
 }

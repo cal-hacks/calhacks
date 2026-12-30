@@ -210,7 +210,7 @@ const PARTS = {
   async plans() {
     const [plans, options, votes, guestVotes, maybes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
-      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at, suggested_by", 300)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at, link, map_link, suggested_by", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
       rows<GuestVote>(newest("guest_vote", "id, plan_id, option_id, name", 1000)),
       rows<PlanMaybe>(supabase.from("plan_maybe").select("plan_id, option_id, friend_id").order("option_id", { ascending: false }).limit(1000)),

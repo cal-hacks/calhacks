@@ -13,7 +13,8 @@ export interface SharedPlan {
   chat: number | null;
   my_option: number | null;
   my_name: string | null;
-  options: { id: number; label: string; detail: string; starts_at: string | null; votes: number; won: boolean }[];
+  /** `detail` is only the price: the rest of it is for the chat. */
+  options: { id: number; label: string; detail: string; link: string; map_link: string; starts_at: string | null; votes: number; won: boolean }[];
 }
 
 const KEY = "waggle.guest";

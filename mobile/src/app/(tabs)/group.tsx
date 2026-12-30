@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import {
@@ -375,20 +375,27 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
         const picked = plan.confirmedOptionId === o.id;
         const voters = votes.filter((v) => v.optionId === o.id).map((v) => live.friends.find((f) => f.id === v.friendId)?.avatar || "🙂");
         return (
-          <Pressable
-            key={String(o.id)}
-            accessibilityRole="button"
-            accessibilityState={{ selected: myVote === o.id, disabled: plan.status !== "open" }}
-            disabled={plan.status !== "open"}
-            onPress={() => votePlan(plan.id, o.id).catch(() => {})}
-            style={{ padding: 10, borderRadius: radius.md, borderWidth: myVote === o.id ? 2 : 1, borderColor: picked ? c.good : myVote === o.id ? c.accent : c.border, backgroundColor: picked ? c.goodSoft : c.surface, gap: 2 }}
-          >
-            <Txt bold>{o.label}</Txt>
-            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-              <Txt small muted>{o.detail}</Txt>
-              <Text>{voters.join(" ")}</Text>
-            </View>
-          </Pressable>
+          <View key={String(o.id)} style={{ gap: 2 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: myVote === o.id, disabled: plan.status !== "open" }}
+              disabled={plan.status !== "open"}
+              onPress={() => votePlan(plan.id, o.id).catch(() => {})}
+              style={{ padding: 10, borderRadius: radius.md, borderWidth: myVote === o.id ? 2 : 1, borderColor: picked ? c.good : myVote === o.id ? c.accent : c.border, backgroundColor: picked ? c.goodSoft : c.surface, gap: 2 }}
+            >
+              <Txt bold>{o.label}</Txt>
+              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                <Txt small muted>{o.detail}</Txt>
+                <Text>{voters.join(" ")}</Text>
+              </View>
+            </Pressable>
+            {plan.status !== "cancelled" && (
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {!!o.link && <Button small variant="ghost" title="Details & booking" onPress={() => Linking.openURL(o.link).catch(() => {})} />}
+                {!!o.mapLink && <Button small variant="ghost" title="Map" onPress={() => Linking.openURL(o.mapLink).catch(() => {})} />}
+              </View>
+            )}
+          </View>
         );
       })}
       {plan.status === "open" && (
