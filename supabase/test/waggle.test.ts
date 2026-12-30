@@ -44,7 +44,7 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'plan_context', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
@@ -582,6 +582,63 @@ describe('the demo cast', () => {
     for (let i = 0; i < 305; i++) await log(`event ${i}`);
     const rows = await all('select text from agent_event order by id');
     expect([rows.length, rows[0].text, rows.at(-1)!.text]).toEqual([300, 'event 5', 'event 304']);
+  });
+});
+
+describe('plan ideas', () => {
+  const context = (g = group) => call(agent, 'plan_context', { group_id: g });
+
+  test('a budget is only for its owner; planning gets the lowest, without whose it is', async () => {
+    expect((await context()).budget).toBeNull();
+    await call(maya.who, 'set_budget', { dollars: 60 });
+    await call(sam.who, 'set_budget', { dollars: 15 });
+    expect(await context()).toEqual({ budget: 15, interests: '', dietary: '', avoid: '', travel_miles: 20 });
+    expect((await context(await dm(maya.id, jordan.id))).budget).toBe(60); // Sam isn't in that chat
+    expect(await call(sam.who, 'my_budget')).toBe(15);
+    expect(await call(jordan.who, 'my_budget')).toBeNull();
+    await expect(call(maya.who, 'plan_context', { group_id: group })).rejects.toThrow(/permission denied/);
+    for (const who of [maya.who, agent]) await expect(as(who, 'select * from app.budget')).rejects.toThrow(/permission denied/);
+    await call(sam.who, 'set_budget', { dollars: 0 });
+    expect((await context()).budget).toBe(0);
+    await call(sam.who, 'set_budget', { dollars: null });
+    expect((await context()).budget).toBe(60);
+    await expect(call(sam.who, 'set_budget', { dollars: -1 })).rejects.toThrow(/between/);
+  });
+
+  test('changing a budget tells nobody', async () => {
+    await db.exec('truncate realtime.messages');
+    await call(sam.who, 'set_budget', { dollars: 15 });
+    expect(await all('select * from realtime.messages')).toEqual([]);
+  });
+
+  test('a budget goes with its owner', async () => {
+    const nina = await signUp('nina');
+    await call(nina.who, 'set_budget', { dollars: 5 });
+    await call(nina.who, 'delete_account');
+    expect(await all('select * from app.budget where friend_id = $1', [nina.id])).toEqual([]);
+  });
+
+  test('anyone in a chat can see and change what it likes, and nobody else', async () => {
+    const set = (p: Person, more = {}) => call(p.who, 'set_group_preferences',
+      { group_id: group, interests: ' climbing ', dietary: 'vegetarian', avoid: 'loud bars', travel_miles: 50, ...more });
+    await set(maya);
+    expect(await seen(sam, 'group_preferences')).toEqual([{ group_id: group, interests: 'climbing', dietary: 'vegetarian', avoid: 'loud bars', travel_miles: 50 }]);
+    await set(sam, { interests: 'films' });
+    expect(await context()).toMatchObject({ interests: 'films', travel_miles: 50 });
+    const nina = await signUp('nina');
+    expect(await seen(nina, 'group_preferences')).toEqual([]);
+    await expect(set(nina)).rejects.toThrow(/not in this group/);
+    await expect(set(maya, { avoid: 'x'.repeat(201) })).rejects.toThrow(/200/);
+    await expect(set(maya, { travel_miles: 7 })).rejects.toThrow(/miles/);
+  });
+
+  test('options can carry links, which must be https', async () => {
+    const propose = (option: object) => call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [{ label: 'Tacos', ...option }] });
+    const plan = await propose({ link: 'https://example.com/book', mapLink: 'https://maps.example.com/?q=tacos' });
+    expect((await seen(sam, 'plan_option')).find(o => o.plan_id === plan)).toMatchObject({ link: 'https://example.com/book', map_link: 'https://maps.example.com/?q=tacos' });
+    await expect(propose({ link: 'javascript:alert(1)' })).rejects.toThrow(/link/);
+    const plain = await propose({});
+    expect((await seen(sam, 'plan_option')).find(o => o.plan_id === plain)).toMatchObject({ link: '', map_link: '' });
   });
 });
 

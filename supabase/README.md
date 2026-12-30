@@ -41,6 +41,9 @@ it stops. The apps use it by default in development.
 - **Reminders:** `my_reminders()` works out which friends' birthdays and chosen
   holidays fall in the next week each time an app asks. Holidays that move, such
   as Easter and Diwali, have dates up to 2029 in `holiday_date`; add more after.
+- **Budgets:** `my_budget()` shows people only their own. `plan_context()` gives the
+  agent service the lowest in a chat, without whose it is. It drops ideas that cost
+  more after Claude answers; Claude and the chat are never told there's a budget.
 - **Agents:** the agent service uses the secret key, which skips row level
   security. Only it can post as an agent.
 

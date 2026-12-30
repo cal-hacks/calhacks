@@ -8,7 +8,9 @@ import logging
 import re
 from datetime import UTC, datetime, timedelta
 
-from .activities import GEOCODER, Geocoder, Idea, Nearby, fallback_ideas, locate_friends, miles_between, suggest
+from .activities import (
+    GEOCODER, Geocoder, Idea, Nearby, Preferences, fallback_ideas, locate_friends, miles_between, price_text, suggest,
+)
 from .events import EVENTS, chat_name
 from .google_calendar import candidate_windows
 from .group import Friend, FriendUpdate, common_free_windows, format_time
@@ -133,19 +135,23 @@ async def propose(
     )
 
     geo = geo or GEOCODER
-    nearby = await locate_friends(friends, geo)
+    context = await db.call("plan_context", group_id=group_id)
+    # The lowest budget in the chat. Private: it only filters ideas, and is never shown, logged or sent to Claude.
+    budget = context["budget"]
+    likes = Preferences(context["interests"], context["dietary"], context["avoid"])
+    nearby = await locate_friends(friends, geo, context["travel_miles"])
     await explain_nearby(nearby, geo, group_id)
     messages = await recent_messages(db, group_id, friends)
     starts = [start for start, _ in picked]
     searching = llm is not None and getattr(llm, "available", True)
     if searching:
         await EVENTS.emit("think", "Asking Claude for ideas, with web search", detail="Reads the chat and what friends shared", group=group_id)
-    suggested = await suggest(llm, friends, nearby, updates, starts, messages)
+    suggested = await suggest(llm, friends, nearby, updates, starts, messages, likes=likes, budget=budget)
     for query in getattr(llm, "last_queries", []):
         await EVENTS.emit("search", f"Searched “{query}”", group=group_id, pause=True)
     if suggested is None and searching:
         await EVENTS.emit("think", "Search took too long: using quick ideas", group=group_id)
-    title, ideas = suggested or ("", fallback_ideas(friends, nearby, len(picked)))
+    title, ideas = suggested or ("", fallback_ideas(friends, nearby, len(picked), budget))
     options = []
     for idea in ideas:
         start, end = picked[idea.window]
@@ -155,8 +161,10 @@ async def propose(
         )
         options.append({
             "label": f"{idea.label} · {format_time(start, idea.who)}",
-            "detail": f"{idea.detail} · {free}" if idea.detail else free,
+            "detail": " · ".join(filter(None, [idea.detail, price_text(idea.price), free])),
             "startsAt": start.isoformat(),
+            "link": idea.link,
+            "mapLink": idea.map_link,
         })
     try:
         await db.call(
