@@ -67,7 +67,7 @@ All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`
 
 | Endpoint | Body | What it does |
 |---|---|---|
-| `GET /health` | | `{"ok": true}` |
+| `GET /health` | | `{"ok": true}`, or 503 with what's wrong (`"agents"`: `not running`, `starting`, or `stuck` after 5 minutes without a good poll). Render restarts the service when it keeps failing |
 | `GET /me` | | `{"friend_id", "name"}`; checks a token works |
 | `POST /ingest/health` | `{"date"?, "steps"?, "sleep"?: [{start, end}], "workouts"?: [{kind, minutes, distance_km?, start?}]}` | The iOS Shortcut. `steps` may be a number or a list of samples; sleep samples merge into one night |
 | `POST /ingest/screen-time` | `{"media_type", "data"}` (base64 screenshot, max 5 MB) | Claude Haiku reads daily average, top apps and pickups; numbers are validated before storing |
@@ -85,7 +85,7 @@ It runs every 3 s inside the agents process. Seed data is never posted, and the 
 | Source | Posted when | Kind |
 |---|---|---|
 | Check-in | Claude thinks it's worth sharing | `highlight` |
-| Goal reaches its target | always (Claude writes it) | `goal_hit` |
+| Goal reaches its target | always (Claude writes it), once; wins from the last 7 days that landed while the agents were down are caught up on | `goal_hit` |
 | Workout, 10k+ steps | health is shared as highlights | `highlight` |
 | Screen Time | lowest in the group (praise); highest only if the friend allowed roasts | `highlight` / `roast` |
 | Photo | unusual enough (score ≥ 0.6); photos must be shared as highlights | `obscure_place` |

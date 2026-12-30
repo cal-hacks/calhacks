@@ -26,6 +26,7 @@ from uagents_core.contrib.protocols.chat import (
     chat_protocol_spec,
 )
 
+from . import heartbeat
 from .config import load_settings
 from .coordinator import answer
 from .director import Director
@@ -106,6 +107,7 @@ def coordinator_agent(
     friend_addresses: list[str],
     *,
     mailbox: bool = True,
+    port: int = 8001,
 ) -> Agent:
     agent = Agent(
         name="catchup-coordinator",
@@ -177,6 +179,7 @@ def coordinator_agent(
             ctx.logger.exception("Couldn't reach the database")
             return
         if pulse == seen:
+            heartbeat.beat(port)
             return  # nothing changed, so don't re-read anything
         # The first poll only records where things are; look again after it.
         ok = watcher.primed and director.primed
@@ -192,6 +195,7 @@ def coordinator_agent(
             ctx.logger.exception("Cast director poll failed")
         if ok:
             seen = pulse
+            heartbeat.beat(port)
 
     @chat.on_message(ChatAcknowledgement)
     async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
@@ -238,7 +242,7 @@ def build_bureau() -> Bureau:
     llm = Llm(settings.anthropic_api_key, login=settings.claude_login)
     friends_agents = [friend_agent(f, settings.fetch_agent_seed, db) for f in friends]
     coordinator = coordinator_agent(
-        settings.fetch_agent_seed, db, llm, [a.address for a in friends_agents]
+        settings.fetch_agent_seed, db, llm, [a.address for a in friends_agents], port=settings.fetch_port
     )
     bureau = Bureau(port=settings.fetch_port)
     for a in [coordinator, *friends_agents]:

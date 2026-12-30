@@ -5,13 +5,27 @@ from agent_service.group import Friend, FriendUpdate
 from agent_service.watcher import Watcher
 from tests.fakedb import FakeDb
 
+
+class World(FakeDb):
+    def on_call(self, action, args):
+        if action == "post_goal_win":
+            goal = next(g for g in self.tables["goal"] if g["id"] == args["goal_id"])
+            goal["won_at"] = None
+            return 1
+
+
+def win(db, i=0, ago=timedelta()):
+    """What update_goal_progress does when a goal is reached."""
+    db.tables["goal"][i]["won_at"] = (datetime.now(UTC) - ago).isoformat()
+
+
 def world() -> FakeDb:
-    return FakeDb(**{
+    return World(**{
         "friend": [{"id": 1, "name": "Maya Chen", "city": "Austin", "timezone": "America/Chicago", "is_cast": True},
                    {"id": 2, "name": "Sam Lee", "city": "Seattle", "timezone": "America/Los_Angeles", "is_cast": True}],
         "membership": [{"friend_id": 1, "group_id": 7}, {"friend_id": 2, "group_id": 7}],
         "checkin": [{"id": 10, "friend_id": 1, "text": "old news", "source": "app"}],
-        "goal": [{"id": 3, "friend_id": 2, "description": "Read 2 books", "status": "active"}],
+        "goal": [{"id": 3, "friend_id": 2, "description": "Read 2 books", "won_at": None}],
         "feed_item": [{"id": 50, "group_id": 7, "friend_id": 1, "text": "hey", "kind": "message"}],
         "plan": [],
         "friend_group": [{"id": 7, "is_direct": False}],
@@ -83,10 +97,9 @@ async def test_agent_can_decide_not_to_share():
 async def test_without_claude_uses_plain_text():
     db, w = setup(reply=None)
     await w.tick(no_updates)
-    db.tables["goal"][0]["status"] = "done"
+    win(db)
     await w.tick(no_updates)
-    (reducer, args), = db.calls
-    assert (args["kind"], args["text"]) == ("goal_hit", "Sam hit their goal: Read 2 books 🎯")
+    assert db.calls == [("post_goal_win", {"goal_id": 3, "text": "Sam hit their goal: Read 2 books 🎯"})]
     # Only once per goal.
     await w.tick(no_updates)
     assert len(db.calls) == 1
@@ -186,29 +199,37 @@ async def test_posts_go_to_every_chat_the_friend_is_in():
     assert [a["group_id"] for _, a in db.calls] == [3]
 
 
-async def test_goal_that_arrives_already_done_is_not_news():
+async def test_wins_from_while_the_agents_were_down_are_caught_up_once():
+    db, w = setup(reply=None)
+    win(db, ago=timedelta(days=2))
+    db.tables["goal"].append({"id": 4, "friend_id": 1, "description": "Ancient", "won_at": None})
+    win(db, 1, ago=timedelta(days=30))
+    await w.tick(no_updates)  # the first poll after a restart
+    assert [a["goal_id"] for _, a in db.calls] == [3]
+    assert "2 day(s) ago" in w.llm.prompts[0]
+    await w.tick(no_updates)
+    await Watcher(db.client(), FakeLlm(None)).tick(no_updates)  # another restart
+    assert len(db.calls) == 1
+
+
+async def test_a_win_that_failed_to_post_is_tried_again():
     db, w = setup(reply=None)
     await w.tick(no_updates)
-    # An app syncs a goal it had already reached before connecting.
-    db.tables["goal"].append({"id": 4, "friend_id": 1, "description": "Study at the library", "status": "done"})
+    win(db)
+    db.reject = "no"
     await w.tick(no_updates)
-    assert db.calls == []
-    # A new goal that's reached later still is.
-    db.tables["goal"].append({"id": 5, "friend_id": 1, "description": "Call a friend", "status": "active"})
+    db.reject = None
     await w.tick(no_updates)
-    db.tables["goal"][-1]["status"] = "done"
-    await w.tick(no_updates)
-    (_, args), = db.calls
-    assert args["kind"] == "goal_hit" and "Call a friend" in args["text"]
+    assert [name for name, _ in db.calls] == ["post_goal_win"]
 
 
 async def test_goal_win_is_posted_even_if_claude_would_skip_it():
     db, w = setup(reply={"share": False, "text": "Sam finished Read 2 books 📚 Who's next?"})
     await w.tick(no_updates)
-    db.tables["goal"][0]["status"] = "done"
+    win(db)
     await w.tick(no_updates)
-    (_, args), = db.calls
-    assert args["kind"] == "goal_hit" and args["text"].startswith("Sam finished")
+    (action, args), = db.calls
+    assert action == "post_goal_win" and args["text"].startswith("Sam finished")
 
 
 async def test_screen_time_comparisons_stay_in_group_chats():

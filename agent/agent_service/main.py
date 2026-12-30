@@ -12,13 +12,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.main import router as coach_router
 
-from . import canvas
+from . import canvas, heartbeat
 from .auth import current_friend
 from .config import load_settings
 from .google_calendar import GoogleToken, OAuthClient, TokenStore, refresh_due, sync_device_busy, sync_friend
@@ -91,7 +91,11 @@ Friend = Annotated[int, Depends(current_friend)]
 
 
 @app.get("/health")
-async def health():
+async def health(response: Response):
+    """Render restarts the service when this keeps failing, so it covers the agents too."""
+    if problem := await heartbeat.problem(settings.fetch_port):
+        response.status_code = 503
+        return {"ok": False, "agents": problem}
     return {"ok": True}
 
 

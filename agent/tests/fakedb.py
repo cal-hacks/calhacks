@@ -25,12 +25,12 @@ class FakeDb:
                 return httpx.Response(400, json={"code": "P0001", "message": self.reject})
             args = {k.removeprefix("p_"): v for k, v in json.loads(request.content).items()}
             self.calls.append((name, args))
-            self.on_call(name, args)
-            return httpx.Response(204)
+            result = self.on_call(name, args)
+            return httpx.Response(204) if result is None else httpx.Response(200, json=result)
         return httpx.Response(200, json=self.read(name, dict(request.url.params)))
 
-    def on_call(self, action: str, args: dict) -> None:
-        """Subclasses can make an action change the tables."""
+    def on_call(self, action: str, args: dict):
+        """Subclasses can make an action change the tables, and return something."""
 
     def read(self, table: str, params: dict) -> list[dict]:
         rows = self.tables.get(table, [])
