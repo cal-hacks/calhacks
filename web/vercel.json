@@ -3,7 +3,7 @@
     {
       "source": "/(.*)",
       "has": [{ "type": "host", "value": "calhacks-alpha.vercel.app" }],
-      "destination": "https://joinwaggle.app/$1",
+      "destination": "https://letswaggle.vercel.app/$1",
       "permanent": false
     }
   ],

@@ -60,8 +60,7 @@ Two stores:
 
 ## Moving the site to its own address
 
-`vercel.json` sends `calhacks-alpha.vercel.app` to `joinwaggle.app` (a placeholder
-until the name is chosen). **Deploy that redirect last**: before the new address
+`vercel.json` sends `calhacks-alpha.vercel.app` to `letswaggle.vercel.app`. **Deploy that redirect last**: before the new address
 works it takes the site down.
 
 Browsers keep logins, goal history, notifications and the Home Screen app per
