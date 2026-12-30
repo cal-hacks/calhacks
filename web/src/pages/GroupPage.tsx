@@ -12,6 +12,7 @@ import {
   liveFriends,
   openChat,
   sendMessage,
+  takeDraft,
   toggleReaction,
   useLive,
   votePlan,
@@ -20,6 +21,7 @@ import {
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { Avatar } from "../components/Avatar";
 import { BeeLogo } from "../components/ui";
+import { Reminders } from "../components/Reminders";
 import { PlusIcon } from "../components/icons";
 
 const REACTIONS = ["❤️", "🎉", "😂", "👏"];
@@ -95,6 +97,7 @@ function ChatList({ live }: { live: LiveState }) {
         )}
       </header>
       {making && <NewGroup friends={friends} onDone={() => setMaking(false)} />}
+      <Reminders />
       {chats.length === 0 && (
         <div className="card empty">
           <p>You can chat with your friends here. Add someone and a chat with them opens once they accept.</p>
@@ -207,6 +210,12 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [live.feed.length]);
+  useEffect(() => {
+    if (!live.draft) return;
+    setText(live.draft);
+    setAsCheckin(false);
+    takeDraft();
+  }, [live.draft]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

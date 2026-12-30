@@ -9,6 +9,7 @@ import {
   type FriendGroup,
   type FriendSettings,
   type Friendship,
+  type Holiday,
   type LiveGoal,
   type Membership,
   type Person,
@@ -16,6 +17,8 @@ import {
   type PlanOption,
   type PlanVote,
   type Reaction,
+  type Reminder,
+  type ReminderSettings,
 } from "./rows";
 import type { Connection, Goal, GoalLog, Permissions, User } from "./types";
 import { mutate } from "./db";
@@ -62,6 +65,14 @@ export interface LiveState {
   goals: LiveGoal[];
   myConsent: Consent[];
   mySettings?: FriendSettings;
+  /** Birthdays and holidays in the next week. */
+  reminders: Reminder[];
+  /** Undefined until loaded. */
+  reminderSettings?: ReminderSettings;
+  /** The holidays there are to pick from. */
+  holidays: Holiday[];
+  /** Text to start the open chat's message box with. */
+  draft?: string;
 }
 
 const EMPTY: LiveState = {
@@ -78,6 +89,8 @@ const EMPTY: LiveState = {
   votes: [],
   goals: [],
   myConsent: [],
+  reminders: [],
+  holidays: [],
 };
 
 let state: LiveState = EMPTY;
@@ -149,6 +162,8 @@ function merged(...lists: FeedItem[][]): FeedItem[] {
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
+const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [] };
+
 /** What can change, as the database names it (app.on_change), and how to read it again. */
 const PARTS = {
   async social() {
@@ -187,10 +202,22 @@ const PARTS = {
     ]);
     return { goals, myConsent, mySettings: settings[0] };
   },
+  async reminders() {
+    const [reminders, settings, holidays] = await Promise.all([
+      rows<Reminder>(supabase.rpc("my_reminders")),
+      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
+      rows<Holiday>(supabase.from("holiday").select("key, name, emoji").order("sort")),
+    ]);
+    // Choices still being saved are newer than what was just read.
+    return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
 type Part = keyof typeof PARTS;
+// Needed before the app can open. Reminders load after, so a problem with them
+// never keeps anyone out.
 const ALL: Part[] = ["social", "reactions", "plans", "me"];
+const loadReminders = () => void reload("reminders").catch(warn("reminders"));
 
 // One read of a part at a time; a change during a read means one more after it.
 const reading = new Map<Part, Promise<void>>();
@@ -256,6 +283,7 @@ async function join(user: User) {
     if (!current()) return;
     feedSeen = maxId(state.allFeed);
     set({ status: "ready", error: undefined });
+    loadReminders();
     await listen(id, current);
   } catch (e) {
     if (!current()) return;
@@ -292,6 +320,7 @@ async function listen(friendId: number, current: () => boolean) {
       const what = payload?.what as string;
       if (what === "agents") agentListeners.forEach((l) => l());
       else if (what in PARTS) reload(what as Part).catch(warn(what));
+      if (what === "social") loadReminders(); // a new friend may have a birthday coming up
     })
     .subscribe((status) => {
       if (status !== "SUBSCRIBED") return;
@@ -305,6 +334,7 @@ async function listen(friendId: number, current: () => boolean) {
 function refresh() {
   if (state.status !== "ready") return;
   for (const part of ALL) reload(part).catch(warn(part));
+  loadReminders();
   agentListeners.forEach((l) => l());
 }
 onForeground(refresh);
@@ -412,10 +442,10 @@ async function act<T = void>(action: string, args: Record<string, unknown>, ...p
   return result;
 }
 
-/** Open a chat (or go back to the list with null). */
-export function openChat(groupId: number | null) {
+/** Open a chat (or go back to the list with null), optionally with a message ready to edit and send. */
+export function openChat(groupId: number | null, draft?: string) {
   openGroupId = groupId;
-  apply({});
+  apply({ draft });
   if (groupId === null) return;
   // Its older messages may not be among the recent ones already here.
   openChatFeed()
@@ -505,6 +535,44 @@ export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolea
     "me",
   );
 }
+
+/** My birthday (day and month), or null to remove it. */
+export const setBirthday = (date: { month: number; day: number } | null) =>
+  act("set_birthday", { month: date?.month ?? null, day: date?.day ?? null }, "reminders");
+
+let reminderSync: Promise<void> = Promise.resolve();
+let reminderSaves = 0;
+
+/** Which reminders I get. Shown at once and saved in order, so quick taps all count. */
+export async function setReminders(patch: Partial<Pick<ReminderSettings, "birthdays" | "holidays">>): Promise<void> {
+  requireLive();
+  const next = { ...NO_REMINDER_SETTINGS, ...state.reminderSettings, ...patch };
+  set({ reminderSettings: next });
+  reminderSaves++;
+  const save = reminderSync.then(() => rpc("set_reminders", { birthdays: next.birthdays, holidays: next.holidays }));
+  reminderSync = save.catch(() => {});
+  try {
+    await save;
+  } finally {
+    reminderSaves--;
+    loadReminders();
+  }
+}
+
+/** Pick a holiday to be reminded of, or drop it. */
+export function toggleHoliday(key: string): Promise<void> {
+  const picked = state.reminderSettings?.holidays ?? [];
+  return setReminders({ holidays: picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key] });
+}
+
+/** Put a reminder away. A birthday's heads-up and the day itself are separate. */
+export function hideReminder(key: string): Promise<void> {
+  set({ reminders: state.reminders.filter((r) => r.key !== key) });
+  return act("hide_reminder", { key }, "reminders");
+}
+
+/** The chat has put the draft in its message box. */
+export const takeDraft = () => set({ draft: undefined });
 
 /** Deletes my account and everything tied to it, on the server. */
 export const deleteMyAccount = () => act("delete_account", {});

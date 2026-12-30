@@ -67,6 +67,9 @@ begin
     where c.friend_id = v.who and c.source = v.source;
   update public.friend_settings set roast_ok = true where friend_id = sam;
   update public.friend_settings set check_on_me = true, trusted_friend_ids = array[sam] where friend_id = maya;
+  -- Maya's birthday is always a few days off.
+  insert into public.reminder_settings (friend_id, birth_month, birth_day)
+    select maya, extract(month from t.d), extract(day from t.d) from (select app.local_day(maya, now()) + 4 as d) t;
 
   -- The group are all friends with each other, each pair with a 1:1 chat.
   insert into public.friend_group (name) values ('Class of ’25 🎓') returning id into chat;
