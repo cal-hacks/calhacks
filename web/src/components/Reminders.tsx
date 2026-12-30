@@ -2,12 +2,18 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { chatTitle, directChatWith, hideReminder, openChat, useLive } from "../lib/live";
 import { birthdayMessage, chatsToPlanIn, planMessage, reminderTitle } from "../lib/reminders";
+import { DidYouGo } from "./DidYouGo";
 import type { FriendGroup, Reminder } from "../lib/rows";
 
-/** Birthdays and holidays coming up, each with a message ready to start a plan. */
+/** What to act on now: plans that just happened, then birthdays and holidays coming up. */
 export function Reminders() {
   const { reminders } = useLive();
-  return reminders.map((r) => <ReminderCard key={r.key} r={r} />);
+  return (
+    <>
+      <DidYouGo />
+      {reminders.map((r) => <ReminderCard key={r.key} r={r} />)}
+    </>
+  );
 }
 
 function ReminderCard({ r }: { r: Reminder }) {

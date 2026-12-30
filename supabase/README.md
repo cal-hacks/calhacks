@@ -30,6 +30,10 @@ it stops. The apps use it by default in development.
 - **Doing:** nobody writes to tables. Apps call actions (`send_message`,
   `vote_plan`, ...), which check the rules. A refusal has code `P0001` and a
   message meant for people.
+- **Did you go?:** `plans_to_check()` lists locked-in plans from the day after until
+  you answer or a week passes. Answers stay private. To see how plans turn out,
+  run this in the SQL Editor: `select plan_id, count(*) filter (where went) as went,
+  count(*) filter (where not went) as missed from plan_outcome group by 1;`
 - **Live updates:** when something changes, the database sends `{"what": "feed"}`
   (or `reactions`, `plans`, `social`, `me`, `reminders`, `agents`) to the private channel
   `friend:<id>` of everyone who may see it, and the app reads that part again.

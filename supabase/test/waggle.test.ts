@@ -627,6 +627,38 @@ describe('deleting an account', () => {
   test('so does deleting their sign-in from the dashboard', () => leavesNoTrace(nina => all('delete from auth.users where id = $1', [nina.who.uid])));
 });
 
+describe('did you go?', () => {
+  const past = async (ago: string) => {
+    const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options: [{ label: 'Tacos', startsAt: '2027-01-02T02:00:00Z' }] });
+    const [o] = await all('select id from plan_option where plan_id = $1', [id]);
+    await call(agent, 'confirm_plan', { plan_id: id, option_id: o.id });
+    await all('update plan_option set starts_at = now() - $1::interval where id = $2', [ago, o.id]);
+    return id as number;
+  };
+  const asked = async (p: Person) => (await as(p.who, 'select * from public.plans_to_check()')).map(r => r.plan_id);
+
+  test('asked from the next day for a week, until you answer', async () => {
+    const yesterday = await past('30 hours');
+    await past('9 days');
+    await past('-1 hours');
+    expect(await asked(maya)).toEqual([yesterday]);
+    expect(await asked(await signUp('nina'))).toEqual([]);
+    await call(maya.who, 'answer_plan', { plan_id: yesterday, went: true });
+    await call(sam.who, 'answer_plan', { plan_id: yesterday, went: null }); // rather not say
+    expect(await asked(maya)).toEqual([]);
+    expect(await asked(sam)).toEqual([]);
+    expect(await asked(jordan)).toEqual([yesterday]);
+  });
+
+  test('only plans that locked in and started, in your chats; answers are private', async () => {
+    const done = await past('30 hours');
+    await expect(call(maya.who, 'answer_plan', { plan_id: await past('-1 hours'), went: true })).rejects.toThrow(/no such plan/);
+    await expect(call((await signUp('nina')).who, 'answer_plan', { plan_id: done, went: true })).rejects.toThrow(/no such plan/);
+    await call(maya.who, 'answer_plan', { plan_id: done, went: false });
+    await expect(as(sam.who, 'select * from plan_outcome')).rejects.toThrow(/permission denied/);
+  });
+});
+
 describe('notifications', () => {
   const key = 'B' + 'a'.repeat(86);
   const allowPush = (p: Person) => call(p.who, 'save_push_device',
@@ -734,10 +766,27 @@ describe('notifications', () => {
     const [{ hour }] = await all(`select distinct extract(hour from (send_after + interval '2 days 4 minutes') at time zone f.timezone)::int as hour
       from app.push p join friend f on f.id = p.friend_id where p.type = 'plan_tomorrow' and f.id = $1`, [maya.id]);
     expect(hour).toBe(18);
-    await db.query("update app.push set send_after = now() where sent_at is null");
+    await db.query("update app.push set send_after = now() where sent_at is null and type = 'plan_tomorrow'");
     const reminders = await claim('0');
     for (const p of everyone()) expect(to(reminders, p)).toMatchObject([{ body: 'Your plan is tomorrow. Tap for the details.' }]);
   }, 20_000);
+
+  test('the morning after, everyone who hasn’t answered is asked if they went', async () => {
+    const { plan, option } = await propose(new Date(Date.now() + 5 * 86400e3).toISOString());
+    await call(agent, 'confirm_plan', { plan_id: plan, option_id: option });
+    const [asked] = await all(`select extract(hour from send_after at time zone f.timezone)::int as hour,
+      (send_after at time zone f.timezone)::date - (o.starts_at at time zone f.timezone)::date as days
+      from app.push p join friend f on f.id = p.friend_id join plan_option o on o.id = $2 where p.type = 'plan_after' and f.id = $1`, [maya.id, option]);
+    expect(asked).toEqual({ hour: 11, days: 1 });
+    await all("update plan_option set starts_at = now() - interval '1 day' where id = $1", [option]);
+    await call(sam.who, 'answer_plan', { plan_id: plan, went: true });
+    await all("delete from app.push where type <> 'plan_after'");
+    await all('update app.push set send_after = now()');
+    const pushes = await claim('0');
+    expect(to(pushes, maya)).toMatchObject([{ body: 'Did your plan happen? Tap to say.', url: '/' }]);
+    expect(to(pushes, sam)).toEqual([]);
+    expect(JSON.stringify(pushes)).not.toMatch(/Secret dinner|Tacos/);
+  });
 
   test('plans that no longer need you are dropped', async () => {
     const a = await propose();

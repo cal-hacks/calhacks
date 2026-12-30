@@ -13,6 +13,7 @@ import {
   type Holiday,
   type LiveGoal,
   type Membership,
+  type PastPlan,
   type Person,
   type Plan,
   type PlanOption,
@@ -71,6 +72,8 @@ export interface LiveState {
   /** What I share with each friend I've chosen for. */
   sharing: SharingRule[];
   hiddenGoals: HiddenGoal[];
+  /** Plans to ask me about: "Did you go?" */
+  pastPlans: PastPlan[];
   /** Birthdays and holidays in the next week. */
   reminders: Reminder[];
   /** Undefined until loaded. */
@@ -97,6 +100,7 @@ const EMPTY: LiveState = {
   myConsent: [],
   sharing: [],
   hiddenGoals: [],
+  pastPlans: [],
   reminders: [],
   holidays: [],
 };
@@ -213,6 +217,7 @@ const PARTS = {
     return { goals, myConsent, mySettings: settings[0], sharing, hiddenGoals };
   },
   async reminders() {
+    void reload("pastPlans").catch(warn("past plans")); // due at the same times
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
       rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
@@ -220,6 +225,9 @@ const PARTS = {
     ]);
     // Choices still being saved are newer than what was just read.
     return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
+  async pastPlans() {
+    return { pastPlans: await rows<PastPlan>(supabase.rpc("plans_to_check")) };
   },
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
@@ -528,6 +536,18 @@ export const votePlan = (planId: number, optionId: number) => act("vote_plan", {
 
 /** Call off an open plan (anyone in the chat can), so a new one can be made. */
 export const cancelPlan = (planId: number) => act("cancel_plan", { plan_id: planId }, "plans");
+
+/** Whether I went to a plan (null: rather not say). My friends don't see it. */
+export async function answerPlan(planId: number, went: boolean | null) {
+  const before = state.pastPlans;
+  set({ pastPlans: before.filter((p) => p.planId !== planId) });
+  try {
+    await act("answer_plan", { plan_id: planId, went }, "pastPlans");
+  } catch (e) {
+    set({ pastPlans: before });
+    throw e;
+  }
+}
 
 /** What a source may be used for: shared as highlights, planning only, or off. */
 export const setConsent = (source: string, shareLevel: Consent["shareLevel"]) =>
