@@ -71,6 +71,14 @@ export interface PlanOption {
   startsAt: Date | null;
 }
 
+/** A locked-in plan that has happened, which I haven't said anything about yet. */
+export interface PastPlan {
+  planId: number;
+  groupId: number;
+  label: string;
+  startsAt: Date;
+}
+
 export interface PlanVote {
   id: number;
   planId: number;
