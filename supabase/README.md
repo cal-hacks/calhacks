@@ -55,7 +55,7 @@ select date_trunc('month', called_at) as month, sum(cost_usd) from app.claude_ca
 ```
 
 `unknown_cost` counts calls the agent service stopped waiting for (a plan search
-over 30 seconds). Claude may still bill those, so the invoice in the Claude Console
+past `SEARCH_TIMEOUT_S`). Claude may still bill those, so the invoice in the Claude Console
 can be higher than these totals.
 
 ## Setting up the real project
