@@ -1,3 +1,6 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/plan/:token", "destination": "/api/plan?token=:token" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
 }

@@ -10,6 +10,7 @@ import { GoalsPage } from "./pages/GoalsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { GroupPage } from "./pages/GroupPage";
+import { PlanPage } from "./pages/PlanPage";
 import { SharePage } from "./pages/SharePage";
 import { Confetti } from "./components/Confetti";
 import { JoinPage } from "./components/Invites";
@@ -36,6 +37,7 @@ export function App() {
       <Confetti />
       <Routes>
         <Route path="/auth" element={<Guard need="guest"><AuthPage /></Guard>} />
+        <Route path="/plan/:token" element={<PlanPage />} />
         <Route path="/welcome" element={<Guard need="onboarding"><PermissionsPage /></Guard>} />
         <Route element={<Guard need="member"><Layout /></Guard>}>
           <Route index element={<DashboardPage />} />

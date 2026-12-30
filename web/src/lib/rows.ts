@@ -68,6 +68,7 @@ export interface PlanOption {
   planId: number;
   label: string;
   detail: string;
+  startsAt: Date | null;
   /** A page to book or read more; "" if there isn't one. */
   link: string;
   /** Where it is, for places; "" otherwise. */
@@ -79,6 +80,14 @@ export interface PlanVote {
   planId: number;
   friendId: number;
   optionId: number;
+}
+
+/** A vote from someone without an account, through the plan's link. */
+export interface GuestVote {
+  id: number;
+  planId: number;
+  optionId: number;
+  name: string;
 }
 
 export interface LiveGoal {
