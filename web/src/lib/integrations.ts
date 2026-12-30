@@ -109,7 +109,7 @@ export async function connectCalendar(emailHint?: string): Promise<CalendarConne
   }
   if (GOOGLE_CLIENT_ID) {
     await loadGoogleIdentity();
-    const token = await requestGoogleToken("https://www.googleapis.com/auth/calendar.freebusy email", emailHint);
+    const token = await requestGoogleToken("https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.calendarlist.readonly email", emailHint);
     if (!token) return { status: "cancelled" };
     let account = emailHint ?? "Google account";
     try {
@@ -126,6 +126,22 @@ export async function connectCalendar(emailHint?: string): Promise<CalendarConne
 
   const account = window.prompt("Demo mode: which Google account should we connect?", emailHint ?? "");
   return account ? { status: "connected", account } : { status: "cancelled" };
+}
+
+export type GoogleCalendar = { id: string; name: string; main: boolean; counts: boolean };
+type CalendarStatus = "ok" | "reconnect" | "not_connected";
+
+/** Their Google calendars and which ones count, or "reconnect" if they haven't let Waggle see the names. */
+export const googleCalendars = () => agentPost<{ status: CalendarStatus; calendars: GoogleCalendar[] }>("/calendar/google/list", {});
+
+export const chooseCalendars = (ids: string[]) => agentPost<{ status: CalendarStatus }>("/calendar/google/choose", { ids });
+
+/** What to say when Google sent them back without connecting (?calendar=...), if anything. */
+export function calendarProblem(result: string | null) {
+  if (result === "declined") return "Waggle needs the free/busy permission to suggest times. Try again and leave it ticked.";
+  if (result === "cancelled") return "Google sign-in was cancelled.";
+  if (result === "error") return "Google didn't connect. Try again.";
+  return null;
 }
 
 /** After Disconnect: the service forgets our Google login and revokes it at Google. */

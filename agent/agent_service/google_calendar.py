@@ -26,6 +26,11 @@ from .db import Db, Rejected
 log = logging.getLogger(__name__)
 
 FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
+CALENDAR_LIST_URL = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+# Google's name for a person's main calendar, the only one that counts until they choose.
+PRIMARY = "primary"
+# The most calendars Google checks in one freeBusy request.
+MAX_CALENDARS = 50
 DAYS_AHEAD = 7
 MIN_BLOCK = timedelta(minutes=30)
 REFRESH_EVERY = timedelta(minutes=15)
@@ -51,6 +56,8 @@ class GoogleToken:
     # From the server-side sign-in flow (google_oauth.py). With it, an expired
     # access token is renewed instead of dropped.
     refresh_token: str | None = None
+    # Ids of the calendars whose busy times count; None means only the main one.
+    calendars: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,7 @@ class TokenStore:
                 datetime.fromisoformat(t["expires_at"]),
                 datetime.fromisoformat(t["synced_at"]) if t.get("synced_at") else None,
                 t.get("refresh_token"),
+                t.get("calendars"),
             )
 
     async def attach(self, mirror: Mirror) -> None:
@@ -156,22 +164,70 @@ class GoogleAuthError(Exception):
     """Google refused the token (expired or revoked)."""
 
 
-async def fetch_busy(http: httpx.AsyncClient, access_token: str, start: datetime, end: datetime) -> list[Block]:
+class NeedsPermission(Exception):
+    """They connected before Waggle asked to see the names of their calendars, or said no to it."""
+
+
+@dataclass(frozen=True)
+class CalendarInfo:
+    id: str  # PRIMARY for the main one
+    name: str
+
+
+async def list_calendars(http: httpx.AsyncClient, access_token: str) -> list[CalendarInfo]:
+    """The calendars in someone's Google Calendar, main one first. We never store the names."""
+    found, page = [], None
+    while True:
+        r = await http.get(
+            CALENDAR_LIST_URL,
+            params={"maxResults": 250, "fields": "nextPageToken,items(id,summary,summaryOverride,primary)", **({"pageToken": page} if page else {})},
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if r.status_code == 403 and "insufficient" in r.text.lower():
+            raise NeedsPermission
+        if r.status_code == 401:
+            raise GoogleAuthError(r.text)
+        r.raise_for_status()
+        body = r.json()
+        for c in body.get("items", []):
+            name = c.get("summaryOverride") or c.get("summary") or c["id"]
+            found.append(CalendarInfo(PRIMARY if c.get("primary") else c["id"], name))
+        page = body.get("nextPageToken")
+        if not page:
+            return sorted(found, key=lambda c: (c.id != PRIMARY, c.name.casefold()))
+
+
+async def fetch_busy(
+    http: httpx.AsyncClient, access_token: str, start: datetime, end: datetime, calendars: list[str] | None = None,
+) -> list[Block]:
+    """When any of `calendars` (the main one by default) is busy."""
+    ids = calendars or [PRIMARY]
     r = await http.post(
         FREEBUSY_URL,
-        json={"timeMin": start.isoformat(), "timeMax": end.isoformat(), "timeZone": "UTC", "items": [{"id": "primary"}]},
+        json={"timeMin": start.isoformat(), "timeMax": end.isoformat(), "timeZone": "UTC", "items": [{"id": i} for i in ids]},
         headers={"Authorization": f"Bearer {access_token}"},
     )
     if r.status_code in (401, 403):
         raise GoogleAuthError(r.text)
     r.raise_for_status()
-    primary = r.json()["calendars"]["primary"]
-    if primary.get("errors"):
-        raise GoogleAuthError(str(primary["errors"]))
-    return [
-        (datetime.fromisoformat(b["start"]).astimezone(UTC), datetime.fromisoformat(b["end"]).astimezone(UTC))
-        for b in primary.get("busy", [])
-    ]
+    answers = r.json()["calendars"]
+    busy, gone = [], 0
+    for i in ids:
+        if errors := answers[i].get("errors"):
+            if i == PRIMARY:
+                raise GoogleAuthError(str(errors))
+            if any(e.get("reason") != "notFound" for e in errors):
+                # Better to keep the last free times than to call someone free when we can't tell.
+                raise RuntimeError(f"Google couldn't check a calendar: {errors}")
+            gone += 1  # deleted, or no longer shared with them
+            continue
+        busy += [
+            (datetime.fromisoformat(b["start"]).astimezone(UTC), datetime.fromisoformat(b["end"]).astimezone(UTC))
+            for b in answers[i].get("busy", [])
+        ]
+    if gone == len(ids):
+        return await fetch_busy(http, access_token, start, end)
+    return busy
 
 
 def candidate_windows(timezone: str, start: datetime, days: int = DAYS_AHEAD) -> list[Block]:
@@ -210,6 +266,20 @@ def free_blocks(windows: list[Block], busy: list[Block], min_length: timedelta =
     return out
 
 
+async def usable_token(
+    http: httpx.AsyncClient, store: TokenStore, friend_id: int, oauth: OAuthClient | None, now: datetime,
+) -> GoogleToken | None:
+    """The friend's login, renewed if it's about to expire. None (and forgotten) if Google won't renew it."""
+    token = store.tokens.get(friend_id)
+    # Renew a minute early so nothing runs on a token about to expire.
+    if token and token.expires_at <= now + timedelta(minutes=1):
+        if not (token.refresh_token and oauth and await refresh_access_token(http, oauth, token, now)):
+            store.drop(friend_id)
+            return None
+        store.save()
+    return token
+
+
 async def sync_friend(
     db: Db,
     http: httpx.AsyncClient,
@@ -229,18 +299,14 @@ async def sync_friend(
         # Switched off: don't read their calendar at all until it's back on.
         token.synced_at = None
         return "skipped"
-    # Renew a minute early so a sync never runs on a token about to expire.
-    if token.expires_at <= now + timedelta(minutes=1):
-        if not (token.refresh_token and oauth and await refresh_access_token(http, oauth, token, now)):
-            store.drop(friend_id)
-            return "expired"
-        store.save()
+    if await usable_token(http, store, friend_id, oauth, now) is None:
+        return "expired"
     rows = await db.select("friend", "timezone", id=friend_id)
     if not rows:
         store.drop(friend_id)
         return "unknown_friend"
     try:
-        busy = await fetch_busy(http, token.access_token, now, now + timedelta(days=DAYS_AHEAD))
+        busy = await fetch_busy(http, token.access_token, now, now + timedelta(days=DAYS_AHEAD), token.calendars)
     except GoogleAuthError as e:
         log.info("Google refused the token for friend %s: %s", friend_id, e)
         # Access revoked or scopes changed: the refresh token won't help either.

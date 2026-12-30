@@ -4,8 +4,9 @@ import { useDB } from "../lib/db";
 import { currentUser, permissionsOf, setCalendar, setPermissions } from "../lib/api";
 import { CALENDAR_PROVIDERS } from "../lib/meta";
 import { shareForPlanning } from "../lib/live";
-import { connectCalendar, disconnectGoogle, requestLocation } from "../lib/integrations";
+import { calendarProblem, connectCalendar, disconnectGoogle, requestLocation } from "../lib/integrations";
 import type { CalendarProvider, ScreenTimeMethod } from "../lib/types";
+import { CalendarPicker } from "./CalendarPicker";
 import { Segmented } from "./Toggle";
 
 type Section = "calendar" | "location" | "photos" | "screenTime";
@@ -19,28 +20,32 @@ export function PermissionCards({ only }: { only?: Section[] } = {}) {
   const [params, setParams] = useSearchParams();
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [calendarNote, setCalendarNote] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
 
   // Return leg of the agent service's Google sign-in: ?connected=google&account=...
   useEffect(() => {
     const provider = params.get("connected") as CalendarProvider | null;
     if (provider && CALENDAR_PROVIDERS.some((p) => p.key === provider)) {
       setCalendar(provider, true, params.get("account") ?? undefined);
-      params.delete("connected");
-      params.delete("account");
-      params.delete("calendar");
-      setParams(params, { replace: true });
-    }
+      setChoosing(true);
+    } else if (calendarProblem(params.get("calendar"))) {
+      setCalendarNote(calendarProblem(params.get("calendar")));
+    } else return;
+    for (const k of ["connected", "account", "calendar"]) params.delete(k);
+    setParams(params, { replace: true });
   }, [params, setParams]);
 
   const onConnect = async (provider: CalendarProvider) => {
     setBusy(provider);
+    setCalendarNote(null);
     try {
       // On before leaving for Google, so the first sync isn't thrown away.
       await shareForPlanning("calendar");
       const r = await connectCalendar(me.email);
       if (r.status === "connected") setCalendar(provider, true, r.account);
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      setCalendarNote(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -79,7 +84,7 @@ export function PermissionCards({ only }: { only?: Section[] } = {}) {
                   {c.connected && c.account && <small className="muted">{c.account}</small>}
                 </span>
                 {c.connected ? (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setCalendar(p.key, false); disconnectGoogle(); }}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setCalendar(p.key, false); setChoosing(false); disconnectGoogle(); }}>
                     Disconnect
                   </button>
                 ) : (
@@ -91,6 +96,14 @@ export function PermissionCards({ only }: { only?: Section[] } = {}) {
             );
           })}
         </ul>
+        {perms.calendars.google.connected && (choosing
+          ? <CalendarPicker onReconnect={() => onConnect("google")} onClose={() => setChoosing(false)} />
+          : (
+            <div className="perm-actions">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setChoosing(true)}>Choose which calendars count</button>
+            </div>
+          ))}
+        {calendarNote && <p className="form-error small">{calendarNote}</p>}
       </section>
       )}
 

@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Rea
 import { useSearchParams } from "react-router-dom";
 import exifr from "exifr";
 import { useDB } from "../lib/db";
-import { currentUser, setCalendar, setPermissions, updateProfile } from "../lib/api";
+import { currentUser, permissionsOf, setCalendar, setPermissions, updateProfile } from "../lib/api";
 import { agentPost } from "../lib/agentApi";
-import { connectCalendar } from "../lib/integrations";
+import { CalendarPicker } from "./CalendarPicker";
+import { calendarProblem, connectCalendar } from "../lib/integrations";
 import { connectAs, setConsent, useLive } from "../lib/live";
 import { PermissionCards } from "./PermissionCards";
 import { ReminderSettings } from "./ReminderSettings";
@@ -42,7 +43,7 @@ function useAction() {
       setBusy(false);
     }
   };
-  return { busy, error, done, setDone, run };
+  return { busy, error, done, setDone, setError, run };
 }
 
 function Outcome({ error, done }: { error: string | null; done: string | null }) {
@@ -55,7 +56,7 @@ export function SetupSteps({ onFinish }: { onFinish: () => void }) {
   const live = useLive();
   // Back from Google's sign-in: pick up on the calendar step.
   const [step, setStep] = useState(() =>
-    new URLSearchParams(window.location.search).has("connected") ? STEPS.findIndex((s) => s.key === "calendar") : 0,
+    new URLSearchParams(window.location.search).has("calendar") ? STEPS.findIndex((s) => s.key === "calendar") : 0,
   );
   const [connected, setConnected] = useState<Partial<Record<StepKey, boolean>>>({});
 
@@ -168,25 +169,29 @@ function HomeStep({ onDone }: { onDone: () => void }) {
 }
 
 function CalendarStep({ onDone }: { onDone: () => void }) {
-  const me = currentUser(useDB())!;
+  const db = useDB();
+  const me = currentUser(db)!;
+  // Reconnecting and then backing out leaves their calendar on, as it was.
+  const already = permissionsOf(db, me.id).calendars.google.connected;
   const [params, setParams] = useSearchParams();
   const a = useAction();
-  const { setDone } = a;
+  const { setDone, setError } = a;
 
   // Back from Google's sign-in (the agent service redirects to this page).
   useEffect(() => {
-    if (params.get("connected") !== "google") return;
-    const account = params.get("account") ?? undefined;
-    if (params.get("calendar") === "cancelled") {
-      setConsent("calendar", "off").catch(() => {});
-    } else {
+    const problem = calendarProblem(params.get("calendar"));
+    if (params.get("connected") === "google") {
+      const account = params.get("account") ?? undefined;
       setCalendar("google", true, account);
       setDone(`Connected ${account ?? "Google Calendar"}. Free/busy refreshes every 15 minutes.`);
       onDone();
-    }
+    } else if (problem) {
+      if (!already) setConsent("calendar", "off").catch(() => {});
+      setError(problem);
+    } else return;
     for (const k of ["connected", "account", "calendar"]) params.delete(k);
     setParams(params, { replace: true });
-  }, [params, setParams, onDone, setDone]);
+  }, [params, setParams, onDone, setDone, setError, already]);
 
   const connect = () =>
     a.run(async () => {
@@ -199,20 +204,23 @@ function CalendarStep({ onDone }: { onDone: () => void }) {
           onDone();
           return `Connected ${r.account}.`;
         }
-        if (r.status === "cancelled") await setConsent("calendar", "off");
+        if (r.status === "cancelled" && !already) await setConsent("calendar", "off");
         return null;
       } catch (e) {
-        await setConsent("calendar", "off").catch(() => {});
+        if (!already) await setConsent("calendar", "off").catch(() => {});
         throw e;
       }
     });
 
   return (
     <StepCard icon="📅" title="Google Calendar" why="Your agent sees only when you're busy, never event titles, so the plans it suggests fit everyone.">
-      <button type="button" className="btn btn-primary" onClick={connect} disabled={a.busy}>
-        {a.busy ? "Opening Google…" : "Connect Google Calendar"}
-      </button>
+      {!a.done && (
+        <button type="button" className="btn btn-primary" onClick={connect} disabled={a.busy}>
+          {a.busy ? "Opening Google…" : "Connect Google Calendar"}
+        </button>
+      )}
       <Outcome error={a.error} done={a.done} />
+      {a.done && <CalendarPicker onReconnect={connect} />}
     </StepCard>
   );
 }
