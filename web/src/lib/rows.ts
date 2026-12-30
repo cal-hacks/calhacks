@@ -91,6 +91,19 @@ export interface Consent {
   shareLevel: "highlights" | "planning_only" | "off";
 }
 
+/** What I share with one friend. No row means the defaults (sharing.ts). */
+export interface SharingRule {
+  friendId: number;
+  frequency: "now" | "weekly" | "paused";
+  shares: string[];
+}
+
+/** One of my goals that one friend shouldn't hear about. */
+export interface HiddenGoal {
+  goalId: number;
+  friendId: number;
+}
+
 export interface FriendSettings {
   roastOk: boolean;
   checkOnMe: boolean;

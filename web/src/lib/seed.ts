@@ -1,4 +1,4 @@
-import type { Goal, GoalLog, Id, Permissions, SharingPrefs } from "./types";
+import type { Goal, GoalLog, Id, Permissions } from "./types";
 import { addDays, toISODate } from "./dates";
 
 export function defaultPermissions(userId: Id): Permissions {
@@ -11,27 +11,6 @@ export function defaultPermissions(userId: Id): Permissions {
     photos: "off",
     screenTime: "off",
     contacts: "off",
-  };
-}
-
-/** Conservative defaults: wins and availability only, nothing sensitive. */
-export function defaultSharing(ownerId: Id, friendId: Id): SharingPrefs {
-  return {
-    ownerId,
-    friendId,
-    frequency: "daily",
-    categories: {
-      photos: false,
-      places: false,
-      availability: true,
-      fitness: false,
-      sleep: false,
-      screenTime: false,
-      checkins: true,
-      goals: true,
-    },
-    goals: {},
-    roastOk: false,
   };
 }
 

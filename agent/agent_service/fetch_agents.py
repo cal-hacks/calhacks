@@ -15,6 +15,7 @@ import re
 import socket
 from datetime import UTC, date, datetime
 from pathlib import Path
+from time import monotonic
 from urllib.parse import quote
 
 from uagents import Agent, Bureau, Context, Model, Protocol
@@ -37,11 +38,14 @@ from .db import Db
 from .watcher import LOOKBACK, Watcher
 
 log = logging.getLogger(__name__)
+# How often to look for weekly recaps that are due.
+RECAP_CHECK_S = 300
 README = Path(__file__).resolve().parents[1] / "AGENTS.md"
 
 
 class UpdateRequest(Model):
     since: str  # ISO time; only share things from after this
+    group_id: int  # the chat it's for; only share what everyone there may know
 
 
 class UpdateReply(Model):
@@ -94,7 +98,7 @@ def friend_agent(friend: Friend, seed: str, db: Db, *, mailbox: bool = True) -> 
         # Look the friend up again: reset_demo/seed_demo give everyone new ids.
         rows = await db.select("friend", "id, name, city, timezone", is_cast=True)
         current = next((Friend(**r) for r in rows if slug(r["name"]) == slug(friend.name)), friend)
-        update = await friend_update(db, current, datetime.fromisoformat(msg.since))
+        update = await friend_update(db, current, datetime.fromisoformat(msg.since), msg.group_id)
         await ctx.send(sender, to_reply(update))
 
     return agent
@@ -121,11 +125,11 @@ def coordinator_agent(
     )
     chat = Protocol(spec=chat_protocol_spec)
 
-    async def gather(ctx: Context) -> list[FriendUpdate]:
+    async def gather(ctx: Context, chat_id: int) -> list[FriendUpdate]:
         since = (datetime.now(UTC) - LOOKBACK).isoformat()
         results = await asyncio.gather(
             *(
-                ctx.send_and_receive(addr, UpdateRequest(since=since), response_type=UpdateReply, timeout=20)
+                ctx.send_and_receive(addr, UpdateRequest(since=since, group_id=chat_id), response_type=UpdateReply, timeout=20)
                 for addr in friend_addresses
             )
         )
@@ -142,7 +146,7 @@ def coordinator_agent(
             have = {u.friend.id for u in updates}
             for friend in await group_friends(db, group):
                 if friend.id not in have:
-                    updates.append(await friend_update(db, friend, datetime.fromisoformat(since)))
+                    updates.append(await friend_update(db, friend, datetime.fromisoformat(since), chat_id))
         return updates
 
     @chat.on_message(ChatMessage)
@@ -158,13 +162,14 @@ def coordinator_agent(
             reply = "Your friends' news is only in the Waggle app. Open a chat there and say \"let's catch up\"!"
             await ctx.send(sender, ChatMessage(content=[TextContent(text=reply), EndSessionContent()]))
             return
-        updates = await gather(ctx)
+        updates = await gather(ctx, group)
         reply = await answer(db, llm, group, updates, text)
         ctx.logger.info("Replied with %d characters", len(reply))
         await ctx.send(sender, ChatMessage(content=[TextContent(text=reply), EndSessionContent()]))
 
     watcher = Watcher(db, llm)
     seen: int | None = None  # the pulse at the last good poll
+    recaps_checked = float("-inf")
     director = Director(db, llm)
     # What the agents do shows up live on the Agent Network screen (web /agents).
     EVENTS.use(db)
@@ -172,7 +177,15 @@ def coordinator_agent(
     @agent.on_interval(period=3.0)
     async def watch(ctx: Context):
         # A bad poll (network blip) is tried again next time; it never stops the loop.
-        nonlocal seen
+        nonlocal seen, recaps_checked
+        # Recaps come due with time, not when something changes.
+        if monotonic() - recaps_checked > RECAP_CHECK_S:
+            recaps_checked = monotonic()
+            try:
+                if posted := await db.call("post_recaps"):
+                    ctx.logger.info("Posted %s weekly recaps", posted)
+            except Exception:
+                ctx.logger.exception("Couldn't post weekly recaps")
         try:
             pulse = await db.call("agent_pulse")
         except Exception:
@@ -184,7 +197,7 @@ def coordinator_agent(
         # The first poll only records where things are; look again after it.
         ok = watcher.primed and director.primed
         try:
-            await watcher.tick(lambda: gather(ctx))
+            await watcher.tick(lambda chat_id: gather(ctx, chat_id))
         except Exception:
             ok = False
             ctx.logger.exception("Watcher poll failed")

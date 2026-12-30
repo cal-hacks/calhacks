@@ -1,8 +1,8 @@
 """What a friend agent may share about its friend, and when the group is free.
 
-Friend agents only pass on things that are already shared with the group
-(agent posts about the friend, check-ins, goals) plus free/busy times. Free
-times count as planning data, so they're shared unless calendar is off.
+Friend agents pass on what's already in that chat (agent posts about the
+friend), plus check-ins, goals and free times that everyone in the chat may
+know. The database decides that from the friend's choices for each person.
 """
 
 import json
@@ -54,27 +54,32 @@ async def demo_group_id(db: Db) -> int | None:
     return next((g["id"] for g in await db.select("friend_group", "id", is_direct=False)), None)
 
 
-async def friend_update(db: Db, friend: Friend, since: datetime) -> FriendUpdate:
+async def friend_update(db: Db, friend: Friend, since: datetime, group_id: int) -> FriendUpdate:
+    """What the friend's agent may bring to this chat."""
     fid = friend.id
     update = FriendUpdate(friend)
+    allowed = await db.call("shared_in_chat", group_id=group_id, friend_id=fid)
 
-    posts = await db.select("feed_item", "kind, text, created_at", friend_id=fid, created_by="agent", latest=200)
+    posts = await db.select("feed_item", "kind, text, created_at", group_id=group_id, friend_id=fid, created_by="agent", latest=200)
     for p in posts:
-        # The same win goes to each of the friend's chats: count it once.
         if p["kind"] in HIGHLIGHT_KINDS and p["created_at"] >= since \
                 and p["text"] not in update.highlights:
             update.highlights.append(p["text"])
 
-    checkins = await db.select("checkin", "text, created_at", friend_id=fid, latest=100)
+    checkins = await db.select("checkin", "text, created_at", friend_id=fid, latest=100) if allowed["checkins"] else []
     for c in checkins:
         if c["created_at"] >= since:
             update.highlights.append(f"Check-in: {c['text']}")
 
-    goals = await db.select("goal", "description, target, progress, status", friend_id=fid)
+    goals = await db.select("goal", "id, description, target, progress, status", friend_id=fid)
     for g in goals:
+        if g["id"] not in allowed["goal_ids"]:
+            continue
         state = "done" if g["status"] == "done" else f"{g['progress']:g}/{g['target']:g}"
         update.highlights.append(f"Goal: {g['description']} ({state})")
 
+    if not allowed["availability"]:
+        return update
     calendar = await db.select("consent", "share_level", friend_id=fid, source="calendar")
     if calendar and calendar[0]["share_level"] != "off":
         blocks = await db.select("free_block", "starts_at, ends_at", friend_id=fid)

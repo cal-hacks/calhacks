@@ -2,36 +2,42 @@ import { useState } from "react";
 import { Alert, View } from "react-native";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useDB } from "../../lib/db";
-import { directChatWith, liveFriendId, openChat, useLive } from "../../lib/live";
-import { currentUser, friendsOf, removeConnection, setSharing, setSharingForAll, sharingWith } from "../../lib/api";
-import { FREQUENCIES, SHARE_CATEGORIES } from "../../lib/meta";
-import { Avatar, Button, Chip, Chips, H2, Row, Screen, ToggleList, ToggleRow, Txt } from "../../components/ui";
+import { chatTitle, directChatWith, liveFriendId, liveFriends, openChat, setGoalShared, setSharing, useLive, type LiveState } from "../../lib/live";
+import { currentUser, friendsOf, removeConnection } from "../../lib/api";
+import { FREQUENCIES, PRESETS, SHARE_CATEGORIES, isGoalHidden, presetOf, sharingWith, whatTheySee } from "../../lib/sharing";
+import { Avatar, Button, Card, Chip, Chips, H2, Row, Screen, ToggleList, ToggleRow, Txt } from "../../components/ui";
+
+/** Run a server call; say what went wrong if it fails. */
+function act(call: () => Promise<unknown>) {
+  call().catch((e) => Alert.alert("Couldn't save that", e instanceof Error ? e.message : String(e)));
+}
 
 /** Per-friend sharing: how often updates go out and what's included. */
 export default function FriendScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const db = useDB();
-  useLive(); // re-render when the 1:1 chat appears
+  const live = useLive();
   const me = currentUser(db);
   const [applied, setApplied] = useState(false);
+  const [preview, setPreview] = useState(false);
   const friend = me ? friendsOf(db, me.id).find((f) => f.id === id) : undefined;
   if (!me || !friend) return null;
 
   const first = friend.displayName.split(" ")[0];
-  const liveId = liveFriendId(friend.id);
-  const chat = liveId === undefined ? undefined : directChatWith(liveId);
+  const friendId = liveFriendId(friend.id)!; // friends are always on the server
+  const chat = directChatWith(friendId);
   const onMessage = () => {
     if (!chat) return;
     openChat(chat.id);
     router.navigate("/group");
   };
-  const prefs = sharingWith(db, me.id, friend.id);
+  const prefs = sharingWith(live, friendId);
   const paused = prefs.frequency === "paused";
-  const freq = FREQUENCIES.find((f) => f.key === prefs.frequency)!;
-  const shareableGoals = db.goals.filter((g) => g.userId === me.id && g.shareWithFriends && !g.archived);
+  const preset = presetOf(prefs);
+  const save = (patch: Partial<typeof prefs>) => act(() => setSharing([friendId], { ...prefs, ...patch }));
 
   const onRemove = () =>
-    Alert.alert(`Remove ${friend.displayName}?`, "Your agent will stop sharing with them.", [
+    Alert.alert(`Remove ${friend.displayName}?`, "Your 1:1 chat closes. In groups you're both in, your choices here still apply.", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Remove",
@@ -61,13 +67,23 @@ export default function FriendScreen() {
         <Button title={`💬 Message ${first}`} onPress={onMessage} disabled={!chat} />
 
         <View style={{ gap: 8 }}>
+          <Txt bold>{first} is a…</Txt>
+          <Chips>
+            {PRESETS.map((p) => (
+              <Chip key={p.key} label={p.label} active={preset === p.key} onPress={() => save({ frequency: p.frequency, shares: p.shares })} />
+            ))}
+          </Chips>
+          <Txt small muted>A quick start. Change anything below. Only you can see these choices.</Txt>
+        </View>
+
+        <View style={{ gap: 8 }}>
           <Txt bold>How often should your agent send {first} updates?</Txt>
           <Chips>
             {FREQUENCIES.map((f) => (
-              <Chip key={f.key} label={f.label} active={prefs.frequency === f.key} onPress={() => setSharing(friend.id, { frequency: f.key })} />
+              <Chip key={f.key} label={f.label} active={prefs.frequency === f.key} onPress={() => save({ frequency: f.key })} />
             ))}
           </Chips>
-          <Txt small muted>{freq.hint}</Txt>
+          <Txt small muted>{FREQUENCIES.find((f) => f.key === prefs.frequency)!.hint}</Txt>
         </View>
 
         <View style={{ gap: 8 }}>
@@ -79,44 +95,71 @@ export default function FriendScreen() {
                 icon={x.icon}
                 label={x.label}
                 hint={x.hint}
-                value={prefs.categories[x.key]}
+                value={prefs.shares.includes(x.key)}
                 disabled={paused}
                 last={i === SHARE_CATEGORIES.length - 1}
-                onChange={(v) => setSharing(friend.id, { categories: { ...prefs.categories, [x.key]: v } })}
+                onChange={(v) => save({ shares: v ? [...prefs.shares, x.key] : prefs.shares.filter((k) => k !== x.key) })}
               />
             ))}
           </ToggleList>
         </View>
 
-        {prefs.categories.goals && shareableGoals.length > 0 && (
+        {prefs.shares.includes("goals") && live.goals.length > 0 && (
           <View style={{ gap: 8 }}>
             <Txt bold>Which goals</Txt>
             <ToggleList>
-              {shareableGoals.map((g, i) => (
+              {live.goals.map((g, i) => (
                 <ToggleRow
                   key={g.id}
-                  label={g.title}
-                  value={prefs.goals[g.id] ?? true}
+                  label={g.description}
+                  value={!isGoalHidden(live.hiddenGoals, g.id, friendId)}
                   disabled={paused}
-                  last={i === shareableGoals.length - 1}
-                  onChange={(v) => setSharing(friend.id, { goals: { ...prefs.goals, [g.id]: v } })}
+                  last={i === live.goals.length - 1}
+                  onChange={(v) => act(() => setGoalShared(g.id, friendId, v))}
                 />
               ))}
             </ToggleList>
           </View>
         )}
 
+        <Button variant="secondary" title={`👀 What ${first} sees`} onPress={() => setPreview((v) => !v)} />
+        {preview && <WhatTheySee live={live} friendId={friendId} first={first} />}
+
         <Button
           variant="secondary"
           title={applied ? "✓ Applied to all friends" : "Apply these settings to all friends"}
-          onPress={() => {
-            setSharingForAll({ frequency: prefs.frequency, categories: prefs.categories });
-            setApplied(true);
-            setTimeout(() => setApplied(false), 2000);
-          }}
+          onPress={() =>
+            act(async () => {
+              await setSharing(liveFriends(live).map((f) => f.id), prefs);
+              setApplied(true);
+              setTimeout(() => setApplied(false), 2000);
+            })
+          }
         />
         <Button variant="danger" title="Remove connection" onPress={onRemove} />
       </Screen>
     </>
+  );
+}
+
+function WhatTheySee({ live, friendId, first }: { live: LiveState; friendId: number; first: string }) {
+  const { chats, notConnected, recent } = whatTheySee(live, friendId);
+  return (
+    <Card>
+      <Txt small muted>What your agent may bring to each chat you share. In a group, it only shares what you allow for everyone there.</Txt>
+      {chats.map(({ group, frequency, sees }) => (
+        <View key={group.id}>
+          <Txt bold>{group.isDirect ? `Your 1:1 with ${first}` : chatTitle(live, group)}</Txt>
+          <Txt small>{sees.length ? `${sees.join(", ")}${frequency === "weekly" ? " · in Sunday's recap" : ""}` : "Nothing about you"}</Txt>
+        </View>
+      ))}
+      {notConnected.length > 0 && (
+        <Txt small muted>
+          Also allowed, but {notConnected.join(", ").toLowerCase()} {notConnected.length > 1 ? "aren't" : "isn't"} turned on for sharing in your data settings, so nothing goes out.
+        </Txt>
+      )}
+      <Txt small bold>Latest posts about you that {first} can read</Txt>
+      {recent.length ? recent.map((f) => <Txt key={f.id} small>{f.text}</Txt>) : <Txt small muted>None yet.</Txt>}
+    </Card>
   );
 }

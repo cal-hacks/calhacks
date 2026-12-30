@@ -12,6 +12,8 @@ class World(FakeDb):
             goal = next(g for g in self.tables["goal"] if g["id"] == args["goal_id"])
             goal["won_at"] = None
             return 1
+        if action == "post_feed_item":
+            return True
 
 
 def win(db, i=0, ago=timedelta()):
@@ -57,7 +59,7 @@ class FakeLlm:
         return self.ideas
 
 
-async def no_updates():
+async def no_updates(chat_id):
     return []
 
 
@@ -82,6 +84,7 @@ async def test_checkin_becomes_highlight():
     (reducer, args), = db.calls
     assert reducer == "post_feed_item"
     assert args["group_id"] == 7 and args["friend_id"] == 1 and args["kind"] == "highlight"
+    assert args["category"] == "checkins"
     assert args["text"].startswith("Maya ran her first 10K")
     assert len(args["local_date"]) == 10
 
@@ -120,7 +123,7 @@ async def test_catch_up_message_proposes_plan():
     start = datetime(2026, 10, 27, 1, tzinfo=UTC)
     block = [(start, start + timedelta(hours=3))]
 
-    async def updates():
+    async def updates(chat_id):
         return [FriendUpdate(Friend(1, "Maya Chen", "Austin", "America/Chicago"), free_blocks=block),
                 FriendUpdate(Friend(2, "Sam Lee", "Seattle", "America/Los_Angeles"), free_blocks=block)]
 
@@ -146,7 +149,7 @@ async def test_plan_ideas_use_the_chat_and_what_friends_shared():
     start = datetime(2026, 10, 27, 1, tzinfo=UTC)
     block = [(start, start + timedelta(hours=3))]
 
-    async def updates():
+    async def updates(chat_id):
         return [FriendUpdate(Friend(1, "Maya Chen", "Austin", "America/Chicago"), highlights=["ran a 10K"],
                              free_blocks=block),
                 FriendUpdate(Friend(2, "Sam Lee", "Seattle", "America/Los_Angeles"), free_blocks=block)]
@@ -262,7 +265,7 @@ async def test_plan_in_a_one_to_one_uses_only_its_two_people():
     start = datetime(2026, 10, 27, 1, tzinfo=UTC)
     block = [(start, start + timedelta(hours=3))]
 
-    async def updates():
+    async def updates(chat_id):
         # Jordan has no free time, but isn't in this chat, so it doesn't matter.
         return [FriendUpdate(Friend(1, "Maya Chen", "Austin", "America/Chicago"), free_blocks=block),
                 FriendUpdate(Friend(2, "Sam Lee", "Seattle", "America/Los_Angeles"), free_blocks=block),
@@ -291,6 +294,7 @@ async def test_workout_becomes_highlight_only_with_health_highlights():
     await w.tick(no_updates)
     (reducer, args), = db.calls
     assert args["friend_id"] == 1 and args["kind"] == "highlight"
+    assert args["category"] == "fitness"
     assert args["text"] == "Maya got a workout in: run, 5.2 km, 31 min 💪"
 
 
@@ -318,7 +322,7 @@ async def test_screen_time_praises_lowest_and_roasts_highest_only_if_opted_in():
     stat(db, 103, 2, "screen_time", {"daily_avg_hours": 7.0}, source="upload")  # Sam opted into roasts
     await w.tick(no_updates)
     (_, roast), = db.calls
-    assert roast["friend_id"] == 2 and roast["kind"] == "roast"
+    assert roast["friend_id"] == 2 and roast["kind"] == "roast" and roast["category"] == "screen_time"
 
     db.calls.clear()
     db.tables["friend_settings"][1]["roast_ok"] = False

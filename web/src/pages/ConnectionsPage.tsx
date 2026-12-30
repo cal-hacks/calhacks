@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useDB } from "../lib/db";
-import { directChatWith, liveFriendId, openChat, useLive } from "../lib/live";
+import { chatTitle, directChatWith, liveFriendId, liveFriends, openChat, setGoalShared, setSharing, useLive, type LiveState } from "../lib/live";
 import {
   acceptFriendRequest,
   currentUser,
@@ -12,13 +12,11 @@ import {
   searchUsers,
   sendFriendRequest,
   setPermissions,
-  setSharing,
-  setSharingForAll,
-  sharingWith,
   type ContactEntry,
 } from "../lib/api";
 import { contactPickerSupported, parseContactsText, pickContacts } from "../lib/integrations";
-import { APP_NAME, FREQUENCIES, SHARE_CATEGORIES } from "../lib/meta";
+import { APP_NAME } from "../lib/meta";
+import { FREQUENCIES, PRESETS, SHARE_CATEGORIES, isGoalHidden, presetOf, sharingSummary, sharingWith, whatTheySee } from "../lib/sharing";
 import type { DB, User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
 import { Toggle } from "../components/Toggle";
@@ -56,7 +54,7 @@ export function ConnectionsPage() {
 
       <header className="page-head">
         <h1>Friends</h1>
-        <p className="muted">Connect with friends on {APP_NAME} and choose how often, and what, your agent shares with each of them.</p>
+        <p className="muted">Connect with friends on {APP_NAME} and choose what your agent shares with each of them, and how often. Only you can see these choices.</p>
       </header>
 
       {(incoming.length > 0 || outgoing.length > 0) && (
@@ -109,7 +107,7 @@ export function ConnectionsPage() {
             <p>No connections yet. Search for a username above or link your contacts to find friends already on {APP_NAME}.</p>
           </div>
         ) : (
-          friends.map((f) => <FriendCard key={f.id} db={db} me={me} friend={f} />)
+          friends.map((f) => <FriendCard key={f.id} live={live} friend={f} />)
         )}
       </section>
     </div>
@@ -274,19 +272,18 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
   );
 }
 
-function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
+function FriendCard({ live, friend }: { live: LiveState; friend: User }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const liveId = liveFriendId(friend.id);
-  const chat = liveId === undefined ? undefined : directChatWith(liveId);
+  const [preview, setPreview] = useState(false);
   const [applied, setApplied] = useState(false);
-  const prefs = sharingWith(db, me.id, friend.id);
-  const shareableGoals = db.goals.filter((g) => g.userId === me.id && g.shareWithFriends && !g.archived);
-  const freq = FREQUENCIES.find((f) => f.key === prefs.frequency)!;
-  const enabled = SHARE_CATEGORIES.filter((c) => prefs.categories[c.key]);
-
-  const summary =
-    prefs.frequency === "paused" ? "Paused: nothing is shared" : `${freq.label} · ${enabled.length ? enabled.map((c) => c.label).join(", ") : "nothing selected"}`;
+  const friendId = liveFriendId(friend.id)!; // friends are always on the server
+  const chat = directChatWith(friendId);
+  const first = friend.displayName.split(" ")[0];
+  const prefs = sharingWith(live, friendId);
+  const paused = prefs.frequency === "paused";
+  const preset = presetOf(prefs);
+  const save = (patch: Partial<typeof prefs>) => act(() => setSharing([friendId], { ...prefs, ...patch }));
 
   return (
     <article className={`card friend-card${open ? " is-open" : ""}`}>
@@ -294,7 +291,7 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
         <Avatar user={friend} size={44} />
         <span className="person-text">
           <strong>{friend.displayName}</strong>
-          <small className="muted">{summary}</small>
+          <small className="muted">{sharingSummary(prefs)}</small>
         </span>
         <span className="chevron" aria-hidden>{open ? "▴" : "▾"}</span>
       </button>
@@ -307,14 +304,26 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
             navigate("/group");
           }}
         >
-          💬 Message {friend.displayName.split(" ")[0]}
+          💬 Message {first}
         </button>
       )}
 
       {open && (
         <div className="friend-body">
           <div className="field">
-            <span>How often should your agent send {friend.displayName.split(" ")[0]} updates?</span>
+            <span>{first} is a…</span>
+            <div className="chips" role="group" aria-label="Quick choices">
+              {PRESETS.map((p) => (
+                <button key={p.key} type="button" className="chip" aria-pressed={preset === p.key} onClick={() => save({ frequency: p.frequency, shares: p.shares })}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <small className="muted">A quick start. Change anything below.</small>
+          </div>
+
+          <div className="field">
+            <span>How often should your agent send {first} updates?</span>
             <div className="chips" role="radiogroup" aria-label="Update frequency">
               {FREQUENCIES.map((f) => (
                 <button
@@ -323,18 +332,17 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
                   role="radio"
                   aria-checked={prefs.frequency === f.key}
                   className={`chip${prefs.frequency === f.key ? " is-active" : ""}`}
-                  onClick={() => setSharing(friend.id, { frequency: f.key })}
-                  title={f.hint}
+                  onClick={() => save({ frequency: f.key })}
                 >
                   {f.label}
                 </button>
               ))}
             </div>
-            <small className="muted">{freq.hint}</small>
+            <small className="muted">{FREQUENCIES.find((f) => f.key === prefs.frequency)!.hint}</small>
           </div>
 
           <div className="field">
-            <span>What you're okay sharing with them</span>
+            <span>What you're okay sharing with {first}</span>
             <div className="toggle-list">
               {SHARE_CATEGORIES.map((c) => (
                 <Toggle
@@ -342,40 +350,49 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
                   icon={c.icon}
                   label={c.label}
                   hint={c.hint}
-                  checked={prefs.categories[c.key]}
-                  disabled={prefs.frequency === "paused"}
-                  onChange={(v) => setSharing(friend.id, { categories: { ...prefs.categories, [c.key]: v } })}
+                  checked={prefs.shares.includes(c.key)}
+                  disabled={paused}
+                  onChange={(v) => save({ shares: v ? [...prefs.shares, c.key] : prefs.shares.filter((k) => k !== c.key) })}
                 />
               ))}
             </div>
           </div>
 
-          {prefs.categories.goals && shareableGoals.length > 0 && (
+          {prefs.shares.includes("goals") && live.goals.length > 0 && (
             <div className="field">
               <span>Which goals</span>
               <div className="toggle-list">
-                {shareableGoals.map((g) => (
+                {live.goals.map((g) => (
                   <Toggle
                     key={g.id}
-                    label={g.title}
-                    checked={prefs.goals[g.id] ?? true}
-                    disabled={prefs.frequency === "paused"}
-                    onChange={(v) => setSharing(friend.id, { goals: { ...prefs.goals, [g.id]: v } })}
+                    label={g.description}
+                    checked={!isGoalHidden(live.hiddenGoals, g.id, friendId)}
+                    disabled={paused}
+                    onChange={(v) => act(() => setGoalShared(g.id, friendId, v))}
                   />
                 ))}
               </div>
             </div>
           )}
 
+          <div className="field">
+            <button type="button" className="btn btn-secondary btn-sm self-start" onClick={() => setPreview((v) => !v)} aria-expanded={preview}>
+              👀 What {first} sees
+            </button>
+            {preview && <WhatTheySee live={live} friendId={friendId} first={first} />}
+          </div>
+
           <div className="row-actions wrap spread">
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => {
-                setSharingForAll({ frequency: prefs.frequency, categories: prefs.categories });
-                setApplied(true);
-                setTimeout(() => setApplied(false), 2000);
-              }}
+              onClick={() =>
+                act(async () => {
+                  await setSharing(liveFriends(live).map((f) => f.id), prefs);
+                  setApplied(true);
+                  setTimeout(() => setApplied(false), 2000);
+                })
+              }
             >
               {applied ? "✓ Applied to all friends" : "Apply to all friends"}
             </button>
@@ -383,7 +400,7 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
               type="button"
               className="btn btn-danger btn-sm"
               onClick={() => {
-                if (confirm(`Remove ${friend.displayName}? Your agent will stop sharing with them, and your chat with them closes.`)) act(() => removeConnection(friend.id));
+                if (confirm(`Remove ${friend.displayName}? Your 1:1 chat closes. In groups you're both in, your choices here still apply.`)) act(() => removeConnection(friend.id));
               }}
             >
               Remove connection
@@ -392,5 +409,33 @@ function FriendCard({ db, me, friend }: { db: DB; me: User; friend: User }) {
         </div>
       )}
     </article>
+  );
+}
+
+function WhatTheySee({ live, friendId, first }: { live: LiveState; friendId: number; first: string }) {
+  const { chats, notConnected, recent } = whatTheySee(live, friendId);
+  return (
+    <div className="card stack">
+      <p className="muted small">What your agent may bring to each chat you share. In a group, it only shares what you allow for everyone there.</p>
+      <ul className="people">
+        {chats.map(({ group, frequency, sees }) => (
+          <li key={group.id}>
+            <strong>{group.isDirect ? `Your 1:1 with ${first}` : chatTitle(live, group)}</strong>
+            <div className="small">
+              {sees.length ? `${sees.join(", ")}${frequency === "weekly" ? " · in Sunday's recap" : ""}` : "Nothing about you"}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {notConnected.length > 0 && (
+        <p className="muted small">
+          Also allowed, but {notConnected.join(", ").toLowerCase()} {notConnected.length > 1 ? "aren't" : "isn't"} turned on for sharing in your data settings, so nothing goes out.
+        </p>
+      )}
+      <div>
+        <strong className="small">Latest posts about you that {first} can read</strong>
+        {recent.length ? recent.map((f) => <p key={f.id} className="small post-text">{f.text}</p>) : <p className="muted small">None yet.</p>}
+      </div>
+    </div>
   );
 }

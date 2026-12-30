@@ -92,7 +92,10 @@ It runs every 3 s inside the agents process. Seed data is never posted, and the 
 | Screen Time | lowest in the group (praise); highest only if the friend allowed roasts | `highlight` / `roast` |
 | Photo | unusual enough (score ≥ 0.6); photos must be shared as highlights | `obscure_place` |
 | Sleep, Canvas deadlines | never: planning and check-on-me only | |
+| Weekly recap | Sunday 6 PM where the friend lives, for chats with someone on "Weekly recap" (`post_recaps`) | `highlight` |
 | "we should catch up" in the chat | coordinator finds shared free time, preferring times after anyone's heavy week | `plan_proposal` |
+
+A post is offered to every chat the friend is in, and the database takes it only where everyone else may hear about that kind of thing (`app.chat_sharing` in `supabase/migrations/20261230020000_sharing.sql`). Plans follow the same rule: `friend_update` asks `shared_in_chat` what may be used in that chat.
 
 ## Fetch.ai agents (Agentverse + ASI:One)
 
