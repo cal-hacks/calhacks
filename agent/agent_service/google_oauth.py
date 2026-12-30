@@ -35,7 +35,9 @@ router = APIRouter()
 Friend = Annotated[int, Depends(current_friend)]
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-SCOPES = "openid email https://www.googleapis.com/auth/calendar.freebusy"
+FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy"
+# The second is only for choosing which calendars count: their names, not what's in them.
+SCOPES = f"openid email {FREEBUSY_SCOPE} https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 STATE_TTL_SECONDS = 600
 # Where a finished sign-in may send the browser back to: web pages, the
 # installed app (orbit://) and Expo Go (exp://) while developing.
@@ -145,6 +147,10 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
         log.warning("Google code exchange failed: %s %s", r.status_code, r.text[:200])
         return RedirectResponse(with_params(pending.return_to, calendar="error"), status_code=303)
     tokens = r.json()
+    if FREEBUSY_SCOPE not in tokens.get("scope", FREEBUSY_SCOPE).split():
+        # They unticked busy times on Google's screen, so this login is no use.
+        # Someone reconnecting keeps the one they had.
+        return RedirectResponse(with_params(pending.return_to, calendar="declined"), status_code=303)
     now = datetime.now(UTC)
     store = request.app.state.tokens
     # Google sends a refresh token only on first consent; keep an earlier one.
@@ -155,6 +161,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
             tokens["access_token"],
             now + timedelta(seconds=int(tokens.get("expires_in", 3600))),
             refresh_token=tokens.get("refresh_token") or (earlier.refresh_token if earlier else None),
+            calendars=earlier.calendars if earlier else None,
         ),
     )
     status = await sync_friend(request.app.state.db, http, store, pending.friend_id, now=now, oauth=oauth)

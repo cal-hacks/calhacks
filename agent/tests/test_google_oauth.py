@@ -28,6 +28,7 @@ class FakeGoogle:
         self.forms: list[dict] = []
         self.revoked: list[str] = []
         self.revoke_status = 200
+        self.granted: dict = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if str(request.url) == TOKEN_URL:
@@ -36,7 +37,7 @@ class FakeGoogle:
             if form["grant_type"] == "authorization_code":
                 return httpx.Response(200, json={
                     "access_token": "ya29.fresh", "expires_in": 3599, "refresh_token": "1//refresh",
-                    "id_token": id_token("maya@gmail.com"),
+                    "id_token": id_token("maya@gmail.com"), **self.granted,
                 })
             if not self.refresh_ok:
                 return httpx.Response(400, json={"error": "invalid_grant"})
@@ -83,7 +84,7 @@ def test_start_points_at_google_with_offline_access(api):
     assert q["client_id"] == [OAUTH.client_id]
     assert q["redirect_uri"] == ["https://agent.example.com/oauth/google/callback"]
     assert q["access_type"] == ["offline"] and q["prompt"] == ["consent"]
-    assert "calendar.freebusy" in q["scope"][0]
+    assert "calendar.freebusy" in q["scope"][0] and "calendar.calendarlist.readonly" in q["scope"][0]
     state = q["state"][0]
     assert google_oauth.PENDING[state].friend_id == 1
     assert MAYA_TOKEN not in r.json()["url"]  # nothing about the friend in the URL
@@ -135,6 +136,16 @@ def test_callback_when_person_cancels(api):
     _, q = start(client)
     r = client.get("/oauth/google/callback", params={"state": q["state"][0], "error": "access_denied"}, follow_redirects=False)
     assert r.status_code == 303 and "calendar=cancelled" in r.headers["location"]
+
+
+def test_unticking_busy_times_keeps_the_login_they_had(api):
+    client, db, google, app = api
+    app.state.tokens.put(1, GoogleToken("ya29.a", NOW, refresh_token="1//earlier"))
+    google.granted = {"scope": "openid email https://www.googleapis.com/auth/calendar.calendarlist.readonly"}
+    _, q = start(client)
+    r = client.get("/oauth/google/callback", params={"state": q["state"][0], "code": "4/abc"}, follow_redirects=False)
+    assert "calendar=declined" in r.headers["location"] and "connected=" not in r.headers["location"]
+    assert app.state.tokens.tokens[1].refresh_token == "1//earlier" and db.calls == []
 
 
 async def test_expired_access_token_is_renewed_with_refresh_token(tmp_path):

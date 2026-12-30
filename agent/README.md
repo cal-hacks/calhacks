@@ -85,6 +85,8 @@ All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`
 | `POST /ingest/screen-time` | `{"media_type", "data"}` (base64 screenshot, max 5 MB) | Claude Haiku reads daily average, top apps and pickups; numbers are validated before storing |
 | `POST /ingest/photo` | `{"lat"?, "lng"?, "taken_at"?, "place_name"?}` | Only location and time, never the image. Reverse-geocodes with OpenStreetMap (or uses `place_name`), Claude Haiku rates how unusual it is and writes a caption; GPS goes to the private `photo_location` table |
 | `POST /calendar/google/token` | `{"access_token", "expires_in"}` | Google free/busy for the next week becomes free blocks (evenings and weekends in the friend's time zone); refreshed every 15 min while the token lasts |
+| `POST /calendar/google/list` | | `{"status", "calendars": [{"id", "name", "main", "counts"}]}`. `status` is `ok`, `reconnect` (connected before Waggle asked to see calendar names) or `not_connected` |
+| `POST /calendar/google/choose` | `{"ids"}` | Which calendars' busy times count (only the main one until someone chooses). The ids are kept with their Google login; names never are |
 | `POST /canvas/token` | `{"base_url", "token"}` | Canvas planner deadlines for the next week (3+ = heavy week); refreshed hourly. Only `https` public hostnames |
 | `POST /agent/chat` | | Goal-coach chat (above) |
 

@@ -22,7 +22,10 @@ from . import canvas, heartbeat
 from .auth import current_friend
 from .config import load_settings
 from .costs import COSTS
-from .google_calendar import GoogleToken, OAuthClient, TokenStore, refresh_due, sync_device_busy, sync_friend
+from .google_calendar import (
+    MAX_CALENDARS, PRIMARY, CalendarInfo, GoogleAuthError, GoogleToken, NeedsPermission, OAuthClient, TokenStore,
+    list_calendars, refresh_due, sync_device_busy, sync_friend, usable_token,
+)
 from .google_oauth import router as google_oauth_router
 from .ingest import router as ingest_router
 from .llm import Llm
@@ -153,6 +156,58 @@ async def google_calendar_token(body: GoogleTokenIn, friend_id: Friend):
     if status == "expired":
         raise HTTPException(400, "Google didn't accept that token")
     return {"status": status}
+
+
+async def their_calendars(friend_id: int) -> tuple[str, list[CalendarInfo]]:
+    """'ok' and their calendars, or why we can't see them: 'not_connected' or 'reconnect'."""
+    s = app.state
+    try:
+        token = await usable_token(s.google, s.tokens, friend_id, s.google_oauth, datetime.now(UTC))
+        if token is None:
+            return "not_connected", []
+        return "ok", await list_calendars(s.google, token.access_token)
+    except NeedsPermission:
+        return "reconnect", []
+    except GoogleAuthError:
+        s.tokens.drop(friend_id)
+        return "not_connected", []
+    except httpx.HTTPError as e:
+        raise HTTPException(502, "Google didn't answer. Try again in a moment.") from e
+
+
+# The calendar card's "Choose calendars": what there is, and what counts now.
+@app.post("/calendar/google/list")
+async def google_calendar_list(friend_id: Friend):
+    status, found = await their_calendars(friend_id)
+    if status != "ok":
+        return {"status": status, "calendars": []}
+    chosen = set(app.state.tokens.tokens[friend_id].calendars or [PRIMARY]) & {c.id for c in found} or {PRIMARY}
+    return {"status": status, "calendars": [{"id": c.id, "name": c.name, "main": c.id == PRIMARY, "counts": c.id in chosen} for c in found]}
+
+
+class CalendarsIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=MAX_CALENDARS)
+
+
+@app.post("/calendar/google/choose")
+async def choose_google_calendars(body: CalendarsIn, friend_id: Friend):
+    status, found = await their_calendars(friend_id)
+    if status != "ok":
+        return {"status": status}
+    ids = [c.id for c in found if c.id in body.ids]
+    if not ids:
+        raise HTTPException(422, "Pick at least one calendar.")
+    s = app.state
+    token = s.tokens.tokens[friend_id]
+    token.calendars = None if ids == [PRIMARY] else ids
+    token.synced_at = None  # if checking them now fails, the next refresh tries again
+    s.tokens.save()
+    try:
+        synced = await sync_friend(s.db, s.google, s.tokens, friend_id, oauth=s.google_oauth)
+    except Exception:
+        log.exception("Couldn't check friend %s's calendars", friend_id)
+        synced = "error"
+    return {"status": "not_connected" if synced == "expired" else "ok"}
 
 
 class BusyIn(BaseModel):
