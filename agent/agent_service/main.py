@@ -26,6 +26,8 @@ from .google_oauth import router as google_oauth_router
 from .ingest import router as ingest_router
 from .llm import Llm
 from .persist import Mirror
+from .push import Pusher
+from .push import router as push_router
 from .db import Db
 
 log = logging.getLogger(__name__)
@@ -70,11 +72,14 @@ async def lifespan(app: FastAPI):
     app.state.web_origins = settings.web_origins
     # Shared outbound client (Google, Canvas, OpenStreetMap).
     app.state.http = app.state.google
-    refresher = asyncio.create_task(refresh_calendars(app))
+    contact = settings.public_url if settings.public_url.startswith("https://") else "https://waggle-ai.onrender.com"
+    app.state.pusher = Pusher(app.state.db, app.state.http, contact)
+    background = [asyncio.create_task(refresh_calendars(app)), asyncio.create_task(app.state.pusher.run())]
     yield
-    refresher.cancel()
-    with suppress(asyncio.CancelledError):
-        await refresher
+    for task in background:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
     await app.state.google.aclose()
     await app.state.db.aclose()
 
@@ -102,6 +107,7 @@ async def health(response: Response):
 app.include_router(coach_router)
 app.include_router(ingest_router)
 app.include_router(google_oauth_router)
+app.include_router(push_router)
 
 
 # Lets the web app and the Shortcut check that an ingest token works.

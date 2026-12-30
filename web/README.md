@@ -19,11 +19,17 @@ In development it talks to the local stand-in for Supabase: run `npm run dev` in
 | `/auth` | Sign in with Google (email and password in development only) |
 | `/welcome` | Permissions (calendars, location, photos, Screen Time). Shown once, right after sign-up |
 | `/friends` | Requests, search, link contacts (picker / .vcf / paste), per-friend update frequency and what to share |
-| `/settings` | Profile friends see, connected data (add calendars), log out, delete |
+| `/settings` | Profile friends see, notifications, connected data (add calendars), log out, delete |
 | `/goals` | Daily / weekly / monthly / yearly goals, how the agent tracks each, share toggle, manual logging |
 | `/` | Dashboard: study hours this month, goals met per cadence, streaks, history |
 | `/group` | The group chat (live): friends' messages, agent highlights, plan votes, check-ins |
 | `/share` | Consent per source (share wins / planning only / off), Screen Time and photo uploads, Health Shortcut setup, Canvas |
+
+## Notifications
+
+`src/lib/push.ts` turns them on for a device and `public/sw.js` shows them. On
+iPhone and iPad they only work once Waggle is added to the Home Screen (iOS 16.4
+or later), so Safari there shows how. They need https, or localhost.
 
 ## Data layer
 

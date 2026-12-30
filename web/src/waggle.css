@@ -66,6 +66,8 @@
 .onboarding-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .banner { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; background: var(--honey-soft); border: 2px solid var(--ink); border-radius: 16px; padding: 14px 18px; }
 .banner.warn { border-style: dashed; }
+.push-prompt { margin-bottom: 20px; }
+.install-steps { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 4px; }
 
 /* ---------- group chat (live) ---------- */
 .group-page { display: flex; flex-direction: column; gap: 12px; }

@@ -4,7 +4,9 @@ import { useDB } from "../lib/db";
 import { currentUser } from "../lib/api";
 import { connectAs, syncGoals, useLive } from "../lib/live";
 import { APP_NAME } from "../lib/meta";
+import { startPush } from "../lib/push";
 import { Avatar } from "./Avatar";
+import { PushPrompt, useNotificationTaps } from "./Notifications";
 import { BeeLogo } from "./ui";
 import { ChartIcon, ChatIcon, PeopleIcon, PersonIcon, ShareIcon, TargetIcon } from "./icons";
 
@@ -22,6 +24,7 @@ export function Layout() {
   const me = currentUser(db);
   const pending = me ? db.connections.filter((c) => c.toId === me.id && c.status === "pending").length : 0;
   const live = useLive();
+  useNotificationTaps();
 
   // Connect as this account, then push goals friends should see.
   useEffect(() => {
@@ -30,6 +33,7 @@ export function Layout() {
   useEffect(() => {
     if (!me || live.status !== "ready") return;
     syncGoals(me.id, db.goals, db.logs);
+    void startPush(me.id);
     // Once per connection; later changes are pushed by api.ts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.status, me?.id]);
@@ -58,6 +62,7 @@ export function Layout() {
         )}
       </nav>
       <main className="content">
+        <PushPrompt />
         <Outlet />
       </main>
     </div>

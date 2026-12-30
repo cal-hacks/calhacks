@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   addCheckin,
   addGroupMember,
@@ -18,7 +18,9 @@ import {
   type LiveState,
 } from "../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
+import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
+import { MuteButton } from "../components/Notifications";
 import { BeeLogo } from "../components/ui";
 import { PlusIcon } from "../components/icons";
 
@@ -52,6 +54,14 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Chats: the list of your chats, or the open one. */
 export function GroupPage() {
   const live = useLive();
+  // A tapped notification opens /group?chat=12. That chat may still be loading.
+  const [params, setParams] = useSearchParams();
+  const wanted = live.groups.find((g) => String(g.id) === params.get("chat"))?.id;
+  useEffect(() => {
+    if (wanted === undefined || live.status !== "ready") return;
+    openChat(wanted);
+    setParams({}, { replace: true });
+  }, [wanted, live.status, setParams]);
   if (live.status !== "ready") {
     return (
       <div className="page">
@@ -208,6 +218,13 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [live.feed.length]);
 
+  useEffect(() => {
+    const saw = () => sawChat(group.id);
+    saw();
+    window.addEventListener("focus", saw);
+    return () => window.removeEventListener("focus", saw);
+  }, [group.id, live.feed.length]);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const body = text.trim();
@@ -242,8 +259,9 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
               </span>
             ))}
           </div>
-          {!group.isDirect && (
-            <div className="row-actions">
+          <div className="row-actions">
+            <MuteButton groupId={group.id} onError={setError} />
+            {!group.isDirect && (<>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding((v) => !v)}>{adding ? "Done" : "Add friends"}</button>
               <button
                 type="button"
@@ -254,8 +272,8 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
               >
                 Leave
               </button>
-            </div>
-          )}
+            </>)}
+          </div>
         </div>
       </header>
       {adding && <AddMembers live={live} group={group} />}

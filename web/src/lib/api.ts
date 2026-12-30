@@ -1,3 +1,4 @@
+import { forgetDevice, stopPush } from "./push";
 import { getDB, mutate, newId } from "./db";
 import { defaultPermissions, defaultSharing, sampleGoalsFor } from "./seed";
 import { today } from "./dates";
@@ -70,6 +71,7 @@ function adopt(account: { id: string; email?: string; app_metadata: { provider?:
   if ((account?.id ?? null) === db.session.userId) return;
   if (!account) {
     live.disconnect();
+    stopPush();
     mutate((d) => ({ ...d, session: { userId: null } }));
     return;
   }
@@ -122,6 +124,8 @@ export async function signInWithEmail(mode: "signup" | "login", email: string, p
 
 export async function logOut() {
   live.disconnect();
+  await forgetDevice().catch(() => {}); // or the next person here would get our notifications
+  stopPush();
   await supabase.auth.signOut({ scope: "local" });
 }
 

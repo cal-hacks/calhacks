@@ -5,6 +5,7 @@ import { resizeImage } from "../lib/integrations";
 import { TIMEZONES } from "../lib/meta";
 import type { User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
+import { NotificationSettings } from "../components/Notifications";
 import { Toggle } from "../components/Toggle";
 import { PermissionCards } from "../components/PermissionCards";
 
@@ -17,6 +18,7 @@ export function SettingsPage() {
         <p className="muted">How friends see you, what your agent can access, and your account.</p>
       </header>
       <ProfileSection key={me.id} me={me} />
+      <NotificationSettings />
       <section className="stack">
         <div className="section-head">
           <h2>Connected data</h2>

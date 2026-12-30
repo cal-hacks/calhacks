@@ -3,6 +3,7 @@
 One Python project with three parts:
 
 - **Web server** (`agent_service/main.py`, FastAPI): the goal-coach chat (`POST /agent/chat`, from `app/`) and the ingest endpoints.
+- **Notifications** (`agent_service/push.py`, runs inside the web server): sends what the database says is due to people's browsers. Its signing key is made on first start and kept in the `secret` table.
 - **Fetch.ai agents** (`agent_service/fetch_agents.py`): one friend agent per friend plus the group coordinator, reachable from ASI:One.
 - **Chat watcher** (runs inside the agents process): turns check-ins and finished goals into group-chat highlights, and "we should catch up" into a plan.
 
@@ -69,6 +70,7 @@ All but `/health` are called as a friend: `Authorization: Bearer <ingest token>`
 |---|---|---|
 | `GET /health` | | `{"ok": true}`, or 503 with what's wrong (`"agents"`: `not running`, `starting`, or `stuck` after 5 minutes without a good poll). Render restarts the service when it keeps failing |
 | `GET /me` | | `{"friend_id", "name"}`; checks a token works |
+| `GET /push/key` | | `{"key"}`: what a browser needs to turn on notifications |
 | `POST /ingest/health` | `{"date"?, "steps"?, "sleep"?: [{start, end}], "workouts"?: [{kind, minutes, distance_km?, start?}]}` | The iOS Shortcut. `steps` may be a number or a list of samples; sleep samples merge into one night |
 | `POST /ingest/screen-time` | `{"media_type", "data"}` (base64 screenshot, max 5 MB) | Claude Haiku reads daily average, top apps and pickups; numbers are validated before storing |
 | `POST /ingest/photo` | `{"lat"?, "lng"?, "taken_at"?, "place_name"?}` | Only location and time, never the image. Reverse-geocodes with OpenStreetMap (or uses `place_name`), Claude Haiku rates how unusual it is and writes a caption; GPS goes to the private `photo_location` table |
