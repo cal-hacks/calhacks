@@ -14,14 +14,16 @@ their friends hear it. Screen Time comparisons ("least in the group") go only
 to group chats.
 
 This polls and remembers the last ids it saw. The first poll only records
-where things are, so restarting the agents never re-posts old news.
+where things are, so restarting the agents never re-posts old news. Goal wins
+are different: the database keeps each one until it's posted, so wins from
+while the agents were down are caught up on.
 """
 
 import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -39,6 +41,8 @@ CATCH_UP = re.compile(
 )
 # How far back a plan looks for what each friend shared.
 LOOKBACK = timedelta(days=7)
+# A win older than this isn't worded as if it just happened.
+OLD_WIN = timedelta(hours=12)
 
 STORY_SYSTEM = """You are a friend's agent in a group chat of college friends who moved to different cities. \
 You decide whether one thing that just happened is worth a short post to the group, and write it.
@@ -98,10 +102,6 @@ class Watcher:
     last_message: int = 0
     last_stat: int = 0
     last_photo: int = 0
-    # Goals last seen in progress. A win is a goal that was in progress and is
-    # now done; one that first shows up already done (an app syncing a goal
-    # it reached earlier) isn't news.
-    active_goals: set[int] = field(default_factory=set)
     # The demo group: reset_demo + seed_demo makes a new one. New 1:1s and
     # groups appear all the time and don't change it.
     demo_group: int | None = None
@@ -112,10 +112,6 @@ class Watcher:
             r["id"]: Friendly(r["id"], r["name"], r["timezone"])
             for r in await self.db.select("friend", "id, name, timezone")
         }
-        goals = await self.db.select("goal", "id, friend_id, description, status")
-        done = {g["id"] for g in goals if g["status"] == "done"}
-        active = {g["id"] for g in goals if g["status"] != "done"}
-
         # reset_demo + seed_demo makes a new group, and ids keep counting up, so
         # the reseeded history would look new. Start over when that happens.
         demo_group = await demo_group_id(self.db)
@@ -124,9 +120,9 @@ class Watcher:
             self.last_message = await self.db.newest("feed_item")
             self.last_stat = await self.db.newest("stat")
             self.last_photo = await self.db.newest("photo")
-            self.active_goals = active
             self.demo_group = demo_group
             self.primed = True
+            await self.goal_wins(friends)
             return
 
         for c in await self.db.select("checkin", "id, friend_id, text", after=self.last_checkin):
@@ -135,13 +131,7 @@ class Watcher:
                 await self.share(friend, "highlight", f"{friend.first} checked in: \"{c['text']}\"",
                                  fallback=f"{friend.first} checked in: {c['text']}")
 
-        for g in goals:
-            if g["id"] in done and g["id"] in self.active_goals:
-                if friend := friends.get(g["friend_id"]):
-                    await EVENTS.emit("trigger", f"{friend.first} reached their goal: {g['description']}", actor=friend.id, pause=True)
-                    await self.share(friend, "goal_hit", f"{friend.first} just reached their goal: {g['description']}.",
-                                     fallback=f"{friend.first} hit their goal: {g['description']} 🎯", always=True)
-        self.active_goals = active
+        await self.goal_wins(friends)
 
         if new_stats := await self.db.select("stat", "id, friend_id, type, value, source", after=self.last_stat):
             self.last_stat = new_stats[-1]["id"]
@@ -167,6 +157,34 @@ class Watcher:
                     pause=True,
                 )
                 await self.plan(m["group_id"], gather)
+
+    async def goal_wins(self, friends: dict[int, Friendly]) -> None:
+        """Posts the wins the database is holding, including any from while the agents were down."""
+        now = datetime.now(UTC)
+        for g in await self.db.select("goal", "id, friend_id, description, won_at"):
+            friend = friends.get(g["friend_id"])
+            if friend is None or g["won_at"] is None or now - g["won_at"] > LOOKBACK:
+                continue
+            what = f"{friend.first} just reached their goal: {g['description']}."
+            if now - g["won_at"] > OLD_WIN:
+                what = f"{friend.first} reached their goal {(now - g['won_at']).days or 1} day(s) ago, and the group hasn't heard yet: {g['description']}."
+            await EVENTS.emit("trigger", f"{friend.first} reached their goal: {g['description']}", actor=friend.id, pause=True)
+            await EVENTS.emit("think", f"{friend.first}’s agent is writing a post", actor=friend.id, detail=what)
+            story = await self.llm.write_json(STORY_SYSTEM, what, STORY_SCHEMA)
+            # Always posted: the friend chose to share this goal.
+            text = ((story or {}).get("text") or f"{friend.first} hit their goal: {g['description']} 🎯")[:500]
+            try:
+                posted = await self.db.call("post_goal_win", goal_id=g["id"], text=text)
+            except Rejected as e:
+                log.warning("Couldn't post goal %s for %s: %s", g["id"], friend.name, e)
+                continue
+            log.info("Posted goal %s for %s in %s chats", g["id"], friend.name, posted)
+            await self.told(friend, posted, text)
+
+    async def told(self, friend: Friendly, posted: int, text: str) -> None:
+        if posted:
+            where = "1 chat" if posted == 1 else f"{posted} chats"
+            await EVENTS.emit("post", f"{friend.first}’s agent posted to {where}", actor=friend.id, detail=text)
 
     async def stats(self, friends: dict[int, Friendly], new: list[dict]) -> None:
         """Real data (not seed) becomes a post only if the friend shares that source as highlights."""
@@ -231,26 +249,22 @@ class Watcher:
         *,
         fallback: str,
         system: str = STORY_SYSTEM,
-        always: bool = False,
         groups_only: bool = False,
     ) -> None:
-        """Claude words it and, unless `always`, decides whether to post at all."""
+        """Claude decides whether to post at all, and words it."""
         await EVENTS.emit(
             "think",
-            f"{friend.first}’s agent is writing a post" if always else f"{friend.first}’s agent: worth sharing?",
+            f"{friend.first}’s agent: worth sharing?",
             actor=friend.id,
             detail=what,
         )
         story = await self.llm.write_json(system, what, STORY_SCHEMA)
-        if story is not None and not story["share"] and not always:
+        if story is not None and not story["share"]:
             log.info("Agent for %s chose not to share: %s", friend.name, what)
             await EVENTS.emit("think", f"{friend.first}’s agent kept it private", actor=friend.id, detail="Too personal to post")
             return
         text = (story or {}).get("text") or fallback
-        posted = await self.post(friend, kind, text, groups_only=groups_only)
-        if posted:
-            where = "1 chat" if posted == 1 else f"{posted} chats"
-            await EVENTS.emit("post", f"{friend.first}’s agent posted to {where}", actor=friend.id, detail=text)
+        await self.told(friend, await self.post(friend, kind, text, groups_only=groups_only), text)
 
     async def post(self, friend: Friendly, kind: str, text: str, *, groups_only: bool = False) -> int:
         """Posts to each of the friend's chats; returns how many took it."""

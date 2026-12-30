@@ -1,10 +1,15 @@
 import json
+import os
+import socket
+import time
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_service import heartbeat, main
 from agent_service.auth import hash_token
 from agent_service.db import Db, Rejected
 from tests.fakedb import FakeDb
@@ -89,5 +94,22 @@ def test_me_rejects_bad_tokens(api, header):
     assert r.status_code == 401
 
 
-def test_health(api):
-    assert api.get("/health").json() == {"ok": True}
+def test_health_is_only_ok_while_the_agents_work(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(heartbeat.tempfile, "gettempdir", lambda: str(tmp_path))
+    with socket.socket() as agents:
+        agents.bind(("127.0.0.1", 0))
+        port = agents.getsockname()[1]
+        monkeypatch.setattr(main, "settings", replace(main.settings, fetch_port=port))
+
+        def health():
+            r = api.get("/health")
+            return r.status_code, r.json().get("agents")
+
+        assert health() == (503, "not running")
+        agents.listen()
+        assert health() == (503, "starting")
+        heartbeat.beat(port)
+        assert health() == (200, None)
+        old = time.time() - heartbeat.STALE_SECONDS - 1
+        os.utime(heartbeat._file(port), (old, old))
+        assert health() == (503, "stuck")

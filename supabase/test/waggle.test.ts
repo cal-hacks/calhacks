@@ -44,7 +44,7 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
@@ -214,6 +214,66 @@ describe('consent and settings', () => {
     expect((await all('select status from goal where id = $1', [id]))[0].status).toBe('done');
     await call(maya.who, 'delete_goal', { goal_id: id });
     await expect(call(maya.who, 'set_goal', { description: 'x', target: 0 })).rejects.toThrow(/positive/);
+  });
+});
+
+describe('goal wins', () => {
+  const progress = (id: number, n: number) => call(maya.who, 'update_goal_progress', { goal_id: id, progress: n });
+  const postWin = (id: number) => call(agent, 'post_goal_win', { goal_id: id, text: 'Maya did it 🎯' });
+  const goal = async (id: number) => (await all('select status, won_at from goal where id = $1', [id]))[0];
+  const posts = async () => (await all("select group_id from feed_item where kind = 'goal_hit' and friend_id = $1", [maya.id])).length;
+  const chats = async () => (await all('select 1 from membership where friend_id = $1', [maya.id])).length;
+  const oldGoal = async () => {
+    const id = await call(maya.who, 'set_goal', { description: 'Swim', target: 2 });
+    await all("update goal set created_at = now() - interval '1 day' where id = $1 returning id", [id]);
+    return id as number;
+  };
+
+  test('a win waits until it is posted, and is posted once', async () => {
+    const id = await oldGoal();
+    await progress(id, 2);
+    expect((await goal(id)).won_at).not.toBeNull();
+    expect(await postWin(id)).toBe(await chats());
+    expect(await postWin(id)).toBe(0);
+    expect(await posts()).toBe(await chats());
+  });
+
+  test('undoing and redoing a celebrated goal the same day is not a second win', async () => {
+    const id = await oldGoal();
+    await progress(id, 2);
+    await postWin(id);
+    await progress(id, 1);
+    await progress(id, 2);
+    expect(await goal(id)).toEqual({ status: 'done', won_at: null });
+    // Another day, it's a new period's win.
+    await all('update goal set celebrated_on = celebrated_on - 1 where id = $1 returning id', [id]);
+    await progress(id, 0);
+    await progress(id, 2);
+    expect((await goal(id)).won_at).not.toBeNull();
+  });
+
+  test('a correction withdraws a waiting win, but a new period does not', async () => {
+    const id = await oldGoal();
+    await progress(id, 2);
+    await progress(id, 1);
+    expect((await goal(id)).won_at).toBeNull();
+    await progress(id, 2);
+    await all("update goal set won_at = won_at - interval '2 days' where id = $1 returning id", [id]);
+    await progress(id, 0);
+    expect((await goal(id)).won_at).not.toBeNull();
+  });
+
+  test('a goal added already reached is not news', async () => {
+    const id = (await call(maya.who, 'set_goal', { description: 'Swim', target: 2 })) as number;
+    await progress(id, 2);
+    expect(await goal(id)).toEqual({ status: 'done', won_at: null });
+  });
+
+  test('an unknown time zone still works', async () => {
+    const id = await oldGoal();
+    await all("update friend set timezone = '' where id = $1 returning id", [maya.id]);
+    await progress(id, 2);
+    expect(await postWin(id)).toBeGreaterThan(0);
   });
 });
 

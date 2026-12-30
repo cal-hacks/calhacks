@@ -7,6 +7,7 @@ sign-in), tables, the rules about who may see and do what, and live updates.
 |---|---|
 | `migrations/` | The whole database: tables, row level security, and the actions the apps and agents call |
 | `demo.sql` | The demo cast and `seed_demo()` / `reset_demo()`. **Never run it on the real project** |
+| `keep_awake.sql` | Pings the agent service so Render's free plan doesn't put it to sleep. Run once, on the real project only |
 | `dev.ts` | A stand-in for Supabase on your own machine |
 | `test/` | Tests of the rules, on a real Postgres in-process |
 
@@ -40,6 +41,7 @@ it stops. The apps use it by default in development.
 
 1. Create a project at supabase.com (the free plan allows 2 active projects).
 2. SQL Editor: run the files in `migrations/`, in order. Not `demo.sql`.
+   Then run `keep_awake.sql`, so the agents on Render stay awake.
 3. Authentication → Sign In / Providers:
    - **Google:** turn on. Client IDs: the web client ID, then the iOS one, separated
      by a comma. Client secret: the web client's. For the iPhone app, also turn on
