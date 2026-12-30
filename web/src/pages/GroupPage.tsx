@@ -19,6 +19,7 @@ import {
   type LiveState,
 } from "../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
+import { downloadIcs, googleCalendarUrl, planEvent } from "../lib/calendar";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
 import { MuteButton } from "../components/Notifications";
@@ -388,6 +389,7 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
   const options = live.options.filter((o) => o.planId === plan.id).sort((a, b) => (a.id < b.id ? -1 : 1));
   const votes = live.votes.filter((v) => v.planId === plan.id);
   const myVote = votes.find((v) => v.friendId === live.me?.id)?.optionId;
+  const event = planEvent(plan, options, window.location.origin);
   const voters = (optionId: number) =>
     votes
       .filter((v) => v.optionId === optionId)
@@ -417,6 +419,13 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
           </button>
         );
       })}
+      {event && (
+        <div className="row-actions wrap">
+          <span className="small muted">Add to your calendar:</span>
+          <a className="btn btn-secondary btn-sm" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer">Google</a>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadIcs(event)}>Apple or other</button>
+        </div>
+      )}
       {plan.status === "open" && (
         <div className="row-actions spread">
           <p className="small muted">Tap a time. It's confirmed when most of the group picks the same one.</p>

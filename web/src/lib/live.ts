@@ -197,7 +197,7 @@ const PARTS = {
   async plans() {
     const [plans, options, votes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
-      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail", 300)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
     ]);
     return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };

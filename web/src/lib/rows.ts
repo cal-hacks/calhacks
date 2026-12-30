@@ -68,6 +68,7 @@ export interface PlanOption {
   planId: number;
   label: string;
   detail: string;
+  startsAt: Date | null;
 }
 
 export interface PlanVote {
