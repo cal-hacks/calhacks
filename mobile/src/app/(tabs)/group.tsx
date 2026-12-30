@@ -18,7 +18,7 @@ import {
   votePlan,
   type LiveState,
 } from "../../lib/live";
-import type { FeedItem, Friend, FriendGroup, Plan } from "../../module_bindings/types";
+import type { FeedItem, FriendGroup, Person, Plan } from "../../module_bindings/types";
 import { Button, Card, Chip, Chips, ErrorText, Input, Txt } from "../../components/ui";
 import { radius, useColors } from "../../components/theme";
 
@@ -134,7 +134,7 @@ function ChatList({ live }: { live: LiveState }) {
   );
 }
 
-function NewGroup({ friends, onDone }: { friends: Friend[]; onDone: () => void }) {
+function NewGroup({ friends, onDone }: { friends: Person[]; onDone: () => void }) {
   const [name, setName] = useState("");
   const [picked, setPicked] = useState<bigint[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -288,7 +288,7 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
   );
 }
 
-function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Friend> }) {
+function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Person> }) {
   const c = useColors();
   const author = friendById.get(item.friendId);
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);

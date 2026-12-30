@@ -11,10 +11,10 @@ import {
 } from "spacetimedb";
 
 export default __t.row({
-  id: __t.u64().primaryKey(),
-  friendId: __t.u64().name("friend_id"),
-  placeName: __t.string().name("place_name"),
-  takenAt: __t.timestamp().name("taken_at"),
-  obscurityScore: __t.f64().name("obscurity_score"),
-  caption: __t.string(),
+  id: __t.u64(),
+  name: __t.string(),
+  username: __t.string(),
+  avatar: __t.string(),
+  city: __t.string(),
+  timezone: __t.string(),
 });

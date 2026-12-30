@@ -17,7 +17,7 @@ import {
   votePlan,
   type LiveState,
 } from "../lib/live";
-import type { FeedItem, Friend, FriendGroup, Plan } from "../module_bindings/types";
+import type { FeedItem, FriendGroup, Person, Plan } from "../module_bindings/types";
 import { Avatar } from "../components/Avatar";
 import { BeeLogo } from "../components/ui";
 import { PlusIcon } from "../components/icons";
@@ -128,7 +128,7 @@ function ChatList({ live }: { live: LiveState }) {
   );
 }
 
-function NewGroup({ friends, onDone }: { friends: Friend[]; onDone: () => void }) {
+function NewGroup({ friends, onDone }: { friends: Person[]; onDone: () => void }) {
   const [name, setName] = useState("");
   const [picked, setPicked] = useState<bigint[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -237,7 +237,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         <div className="stack-sm">
           <div className="group-members" aria-label="Members">
             {members.map((f, i) => (
-              <span key={String(f.id)} title={`${f.name} · ${f.city}`}>
+              <span key={String(f.id)} title={f.city ? `${f.name} · ${f.city}` : f.name}>
                 <Avatar name={f.name} size={32} tone={f.id === live.me?.id ? "honey" : i % 2 ? "soft" : "white"} />
               </span>
             ))}
@@ -296,7 +296,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   );
 }
 
-function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Friend> }) {
+function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState; friendById: Map<bigint, Person> }) {
   const author = friendById.get(item.friendId);
   const mine = item.createdBy === "friend" && item.friendId === live.me?.id;
   const reactions = live.reactions.filter((r) => r.feedItemId === item.id);

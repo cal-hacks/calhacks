@@ -265,6 +265,70 @@ describe('views', () => {
   });
 });
 
+describe('privacy', () => {
+  const view = (name: string, who: TestAuth) => (mod as any)[name](h.viewContext(who) as any, {} as any) as any[];
+  const outsider = auth('outsider');
+  const MY_VIEWS = ['myGoals', 'myPlans', 'myPlanOptions', 'myPlanVotes', 'myReactions', 'myAgentEvents', 'myFeed', 'myGroups', 'myMemberships'];
+
+  // Something of every kind in the group's chat.
+  beforeEach(() => {
+    run(agent, ctx => mod.proposePlan(ctx, { groupId: gid, title: 'Dinner?', options: JSON.stringify([{ label: 'Fri' }]) }));
+    const plan = rows('plan').at(-1);
+    const option = rows('planOption').at(-1);
+    const feedItemId = rows('feedItem').at(-1).id;
+    run(maya, ctx => mod.votePlan(ctx, { planId: plan.id, optionId: option.id, friendId: 0n }));
+    run(maya, ctx => mod.toggleReaction(ctx, { feedItemId, emoji: '🎉' }));
+    run(maya, ctx => mod.setGoal(ctx, { description: 'Private goal', target: 3 }));
+    run(agent, ctx => mod.logAgentEvent(ctx, { kind: 'trigger', actorFriendId: fid('Maya'), targetFriendId: 0n, groupId: gid, text: 'in the chat', detail: '' }));
+    run(agent, ctx => mod.logAgentEvent(ctx, { kind: 'think', actorFriendId: fid('Maya'), targetFriendId: 0n, groupId: 0n, text: 'worth sharing?', detail: 'too personal' }));
+  });
+
+  test('no table is public', () => {
+    // A public table can be read by anyone, without an account.
+    const tables = Object.values((spacetimedb as any).schemaType.tables) as any[];
+    expect(tables.length).toBeGreaterThan(20);
+    const open = tables.filter(t => t.tableDef.tableAccess.tag !== 'Private').map(t => t.sourceName ?? t.accessorName);
+    expect(open).toEqual([]);
+  });
+
+  test('without an account you see nothing at all', () => {
+    for (const name of [...MY_VIEWS, 'people']) expect(view(name, stranger), name).toEqual([]);
+  });
+
+  test('signing up shows names to add, and nothing from chats you are not in', () => {
+    run(outsider, ctx => mod.register(ctx, { username: 'outsider', name: 'Out', city: 'Reno', timezone: 'UTC', avatar: '' }));
+    for (const name of MY_VIEWS) expect(view(name, outsider), name).toEqual([]);
+    const people = view('people', outsider);
+    expect(people).toHaveLength(7);
+    expect(people.find(p => p.name.startsWith('Maya'))).toEqual({
+      id: fid('Maya'), name: 'Maya Chen', username: 'maya_runs', avatar: expect.any(String), city: '', timezone: '',
+    });
+    expect(people.find(p => p.username === 'outsider').city).toBe('Reno');
+  });
+
+  test('friends see each other’s city, but a pending request does not reveal it', () => {
+    expect(view('people', sam).find(p => p.id === fid('Maya')).city).not.toBe('');
+    // Alex has asked to be Riley's friend.
+    expect(view('people', riley).find(p => p.username === 'alexr').city).toBe('');
+  });
+
+  test('people in a chat see its plan, votes and reactions', () => {
+    for (const name of ['myPlans', 'myPlanOptions', 'myPlanVotes', 'myReactions']) expect(view(name, sam), name).toHaveLength(1);
+  });
+
+  test('leaving a chat ends access to it', () => {
+    run(sam, ctx => mod.leaveGroup(ctx, { groupId: gid }));
+    for (const name of ['myPlans', 'myPlanOptions', 'myPlanVotes', 'myReactions', 'myAgentEvents']) expect(view(name, sam), name).toEqual([]);
+  });
+
+  test('goals and what an agent held back are only for the person they are about', () => {
+    expect(view('myGoals', maya).map(g => g.description)).toContain('Private goal');
+    expect(view('myGoals', sam).every(g => g.friendId === fid('Sam'))).toBe(true);
+    expect(view('myAgentEvents', maya).map(e => e.text)).toEqual(['in the chat', 'worth sharing?']);
+    expect(view('myAgentEvents', sam).map(e => e.text)).toEqual(['in the chat']);
+  });
+});
+
 describe('ingest token', () => {
   const hash = (c: string) => c.repeat(64);
 

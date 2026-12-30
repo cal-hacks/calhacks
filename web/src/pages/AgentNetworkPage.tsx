@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DbConnection } from "../module_bindings";
-import type { AgentEvent, Friend } from "../module_bindings/types";
+import { useDB } from "../lib/db";
+import { savedToken } from "../lib/live";
+import type { AgentEvent, Person } from "../module_bindings/types";
 import "../agent-network.css";
 
 // A standalone, projector-friendly view of the agents talking to each other.
-// It opens its own anonymous SpacetimeDB connection (no login, no saved
-// token), reads the public agent_event and friend tables, and animates every
-// event that arrives after the page loads. History shows in the feed only.
+// It opens its own SpacetimeDB connection as the signed-in person, reads the
+// agent activity they're allowed to see (their chats and their own agent), and
+// animates every event that arrives after the page loads. History shows in the
+// feed only.
 
 const URI = import.meta.env.VITE_SPACETIMEDB_URI || `ws://${location.hostname}:3000`;
 const DB_NAME = import.meta.env.VITE_SPACETIMEDB_DB || "calhacks";
@@ -46,7 +49,7 @@ interface Ripple { key: string; node: bigint; color: string; start: number }
 interface Glow { node: bigint; color: string; from: number; until: number }
 interface EdgeGlow { node: bigint; color: string; from: number; until: number }
 
-type Status = "connecting" | "live" | "offline";
+type Status = "connecting" | "live" | "offline" | "unlinked";
 
 const toEv = (r: AgentEvent, fresh: boolean): Ev => ({
   id: r.id,
@@ -59,7 +62,7 @@ const toEv = (r: AgentEvent, fresh: boolean): Ev => ({
   fresh,
 });
 const byIdDesc = (a: Ev, b: Ev) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-const firstName = (f?: Friend) => (f ? f.name.split(" ")[0] : "Someone");
+const firstName = (f?: Person) => (f ? f.name.split(" ")[0] : "Someone");
 const isPrivate = (d: string) => d.startsWith("🔒") || /kept private/i.test(d);
 
 function ago(at: number, now: number) {
@@ -99,8 +102,9 @@ export function AgentNetworkPage() {
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
 
+  const userId = useDB().session.userId;
   const [status, setStatus] = useState<Status>("connecting");
-  const [friends, setFriends] = useState<Map<bigint, Friend>>(new Map());
+  const [friends, setFriends] = useState<Map<bigint, Person>>(new Map());
   const [events, setEvents] = useState<Ev[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [, setFrame] = useState(0);
@@ -117,18 +121,26 @@ export function AgentNetworkPage() {
     let retry: number | undefined;
 
     const connect = () => {
+      const token = userId ? savedToken(userId) : undefined;
+      // Never connect anonymously: that would make a new, empty identity.
+      if (!token) {
+        setStatus("unlinked");
+        retry = window.setTimeout(connect, 2500);
+        return;
+      }
       setStatus("connecting");
       let applied = false;
       let seenMax = -1n;
       const c = DbConnection.builder()
         .withUri(URI)
         .withDatabaseName(DB_NAME)
+        .withToken(token)
         .onConnect((c) => {
-          const refreshFriends = () => setFriends(new Map([...c.db.friend.iter()].map((f) => [f.id, f])));
-          c.db.friend.onInsert(refreshFriends);
-          c.db.friend.onDelete(refreshFriends);
-          c.db.friend.onUpdate?.(refreshFriends);
-          c.db.agentEvent.onInsert((ctx, row) => {
+          const refreshFriends = () => setFriends(new Map([...c.db.people.iter()].map((f) => [f.id, f])));
+          c.db.people.onInsert(refreshFriends);
+          c.db.people.onDelete(refreshFriends);
+          c.db.people.onUpdate?.(refreshFriends);
+          c.db.myAgentEvents.onInsert((ctx, row) => {
             // Rows delivered by the subscription itself are history: they go
             // straight into the feed, unanimated, so a reload doesn't replay a
             // storm of pulses. Only rows inserted afterwards are live.
@@ -139,7 +151,7 @@ export function AgentNetworkPage() {
               pending.current.push(toEv(row, true));
             }
           });
-          c.db.agentEvent.onDelete((ctx, row) => {
+          c.db.myAgentEvents.onDelete((ctx, row) => {
             if (ctx.event.tag === "SubscribeApplied") return; // reconnect replay
 
             pending.current = pending.current.filter((e) => e.id !== row.id);
@@ -147,7 +159,7 @@ export function AgentNetworkPage() {
           });
           c.subscriptionBuilder()
             .onApplied(() => {
-              const rows = [...c.db.agentEvent.iter()];
+              const rows = [...c.db.myAgentEvents.iter()];
               for (const r of rows) if (r.id > seenMax) seenMax = r.id;
               applied = true;
               refreshFriends();
@@ -158,7 +170,7 @@ export function AgentNetworkPage() {
               setStatus("live");
             })
             .onError(() => setStatus("offline"))
-            .subscribe(["SELECT * FROM agent_event", "SELECT * FROM friend"]);
+            .subscribe(["SELECT * FROM my_agent_events", "SELECT * FROM people"]);
         })
         .onConnectError(() => scheduleRetry())
         .onDisconnect(() => scheduleRetry())
@@ -181,8 +193,11 @@ export function AgentNetworkPage() {
       const old = conn;
       conn = null;
       old?.disconnect();
+      pending.current = [];
+      setEvents([]);
+      setFriends(new Map());
     };
-  }, []);
+  }, [userId]);
 
   // ---------- animation loop ----------
   const kick = () => {
@@ -368,7 +383,7 @@ export function AgentNetworkPage() {
         <div className="an-stats">
           <span className={`an-status is-${status}`}>
             <i aria-hidden />
-            {status === "live" ? "LIVE" : status === "connecting" ? "Connecting…" : "Offline · retrying"}
+            {status === "live" ? "LIVE" : status === "connecting" ? "Connecting…" : status === "unlinked" ? "Not connected" : "Offline · retrying"}
           </span>
           <span className="an-stat an-stat-lock" title="Details agents kept to themselves">
             🔒 <b>{keptPrivate}</b> kept private
@@ -482,13 +497,14 @@ export function AgentNetworkPage() {
             })}
           </svg>
 
-          {empty && status !== "offline" && (
+          {empty && (status === "live" || status === "connecting") && (
             <div className="an-waiting" style={{ top: cy + coordR + 52 * s }}>
               <span className="an-waiting-dots" aria-hidden><i /><i /><i /></span>
               {status === "live" ? "Waiting for something to happen…" : "Connecting to the hive…"}
             </div>
           )}
           {status === "offline" && <div className="an-waiting an-waiting-off" style={{ top: cy + coordR + 52 * s }}>Can’t reach the server. Retrying…</div>}
+          {status === "unlinked" && <div className="an-waiting an-waiting-off" style={{ top: cy + coordR + 52 * s }}>Open your Chats once to connect, then come back.</div>}
 
           <ul className="an-legend" aria-label="Legend">
             {(["trigger", "request", "reply", "think", "search", "post", "vote"] as const).map((k) => (

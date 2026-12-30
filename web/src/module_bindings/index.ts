@@ -76,149 +76,34 @@ import VotePlanReducer from "./vote_plan_reducer";
 // Import all procedure arg schemas
 
 // Import all table schema definitions
-import AgentEventRow from "./agent_event_table";
-import CheckinRow from "./checkin_table";
-import FriendRow from "./friend_table";
-import GoalRow from "./goal_table";
+import MyAgentEventsRow from "./my_agent_events_table";
 import MyConsentRow from "./my_consent_table";
 import MyFeedRow from "./my_feed_table";
 import MyFriendRow from "./my_friend_table";
 import MyFriendshipsRow from "./my_friendships_table";
+import MyGoalsRow from "./my_goals_table";
 import MyGroupsRow from "./my_groups_table";
 import MyMembershipsRow from "./my_memberships_table";
 import MyNudgeInboxRow from "./my_nudge_inbox_table";
 import MyNudgePreviewsRow from "./my_nudge_previews_table";
+import MyPlanOptionsRow from "./my_plan_options_table";
+import MyPlanVotesRow from "./my_plan_votes_table";
+import MyPlansRow from "./my_plans_table";
+import MyReactionsRow from "./my_reactions_table";
 import MySettingsRow from "./my_settings_table";
-import PhotoRow from "./photo_table";
-import PlanRow from "./plan_table";
-import PlanOptionRow from "./plan_option_table";
-import PlanVoteRow from "./plan_vote_table";
-import ReactionRow from "./reaction_table";
+import PeopleRow from "./people_table";
 
 /** Type-only namespace exports for generated type groups. */
 
 /** The schema information for all tables in this module. This is defined the same was as the tables would have been defined in the server. */
 const tablesSchema = __schema({
-  agentEvent: __table({
-    name: 'agent_event',
+  myAgentEvents: __table({
+    name: 'my_agent_events',
     indexes: [
-      { accessor: 'id', name: 'agent_event_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
     ],
     constraints: [
-      { name: 'agent_event_id_key', constraint: 'unique', columns: ['id'] },
     ],
-  }, AgentEventRow),
-  checkin: __table({
-    name: 'checkin',
-    indexes: [
-      { accessor: 'friendId', name: 'checkin_friend_id_idx_btree', algorithm: 'btree', columns: [
-        'friendId',
-      ] },
-      { accessor: 'id', name: 'checkin_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'checkin_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, CheckinRow),
-  friend: __table({
-    name: 'friend',
-    indexes: [
-      { accessor: 'id', name: 'friend_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'friend_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, FriendRow),
-  goal: __table({
-    name: 'goal',
-    indexes: [
-      { accessor: 'friendId', name: 'goal_friend_id_idx_btree', algorithm: 'btree', columns: [
-        'friendId',
-      ] },
-      { accessor: 'id', name: 'goal_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'goal_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, GoalRow),
-  photo: __table({
-    name: 'photo',
-    indexes: [
-      { accessor: 'friendId', name: 'photo_friend_id_idx_btree', algorithm: 'btree', columns: [
-        'friendId',
-      ] },
-      { accessor: 'id', name: 'photo_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'photo_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, PhotoRow),
-  plan: __table({
-    name: 'plan',
-    indexes: [
-      { accessor: 'groupId', name: 'plan_group_id_idx_btree', algorithm: 'btree', columns: [
-        'groupId',
-      ] },
-      { accessor: 'id', name: 'plan_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'plan_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, PlanRow),
-  planOption: __table({
-    name: 'plan_option',
-    indexes: [
-      { accessor: 'id', name: 'plan_option_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-      { accessor: 'planId', name: 'plan_option_plan_id_idx_btree', algorithm: 'btree', columns: [
-        'planId',
-      ] },
-    ],
-    constraints: [
-      { name: 'plan_option_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, PlanOptionRow),
-  planVote: __table({
-    name: 'plan_vote',
-    indexes: [
-      { accessor: 'id', name: 'plan_vote_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-      { accessor: 'planId', name: 'plan_vote_plan_id_idx_btree', algorithm: 'btree', columns: [
-        'planId',
-      ] },
-    ],
-    constraints: [
-      { name: 'plan_vote_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, PlanVoteRow),
-  reaction: __table({
-    name: 'reaction',
-    indexes: [
-      { accessor: 'feedItemId', name: 'reaction_feed_item_id_idx_btree', algorithm: 'btree', columns: [
-        'feedItemId',
-      ] },
-      { accessor: 'id', name: 'reaction_id_idx_btree', algorithm: 'btree', columns: [
-        'id',
-      ] },
-    ],
-    constraints: [
-      { name: 'reaction_id_key', constraint: 'unique', columns: ['id'] },
-    ],
-  }, ReactionRow),
+  }, MyAgentEventsRow),
   myConsent: __table({
     name: 'my_consent',
     indexes: [
@@ -247,6 +132,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MyFriendshipsRow),
+  myGoals: __table({
+    name: 'my_goals',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyGoalsRow),
   myGroups: __table({
     name: 'my_groups',
     indexes: [
@@ -275,6 +167,34 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MyNudgePreviewsRow),
+  myPlanOptions: __table({
+    name: 'my_plan_options',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyPlanOptionsRow),
+  myPlanVotes: __table({
+    name: 'my_plan_votes',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyPlanVotesRow),
+  myPlans: __table({
+    name: 'my_plans',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyPlansRow),
+  myReactions: __table({
+    name: 'my_reactions',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, MyReactionsRow),
   mySettings: __table({
     name: 'my_settings',
     indexes: [
@@ -282,6 +202,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MySettingsRow),
+  people: __table({
+    name: 'people',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, PeopleRow),
 });
 
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */

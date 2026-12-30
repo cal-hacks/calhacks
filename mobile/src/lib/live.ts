@@ -6,7 +6,6 @@ import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DbConnection } from "../module_bindings";
 import type {
-  Checkin,
   Consent,
   FeedItem,
   Friend,
@@ -15,6 +14,7 @@ import type {
   Friendship,
   Goal as LiveGoal,
   Membership,
+  Person,
   Plan,
   PlanOption,
   PlanVote,
@@ -57,8 +57,8 @@ export interface LiveState {
   groups: FriendGroup[];
   /** The open chat, if any; `feed` and `plans` are this chat's. */
   group?: FriendGroup;
-  /** Everyone signed up (public profiles). */
-  friends: Friend[];
+  /** Everyone signed up. City and time zone are blank unless we're friends. */
+  friends: Person[];
   friendships: Friendship[];
   /** Memberships of every chat I'm in. */
   members: Membership[];
@@ -69,8 +69,8 @@ export interface LiveState {
   plans: Plan[];
   options: PlanOption[];
   votes: PlanVote[];
+  /** My own shared goals. */
   goals: LiveGoal[];
-  checkins: Checkin[];
   myConsent: Consent[];
   mySettings?: FriendSettings;
 }
@@ -88,7 +88,6 @@ const EMPTY: LiveState = {
   options: [],
   votes: [],
   goals: [],
-  checkins: [],
   myConsent: [],
 };
 
@@ -107,7 +106,7 @@ const maxId = (rows: Iterable<{ id: bigint }>) => {
 };
 
 /** A friend's goal win that just arrived (not history): confetti, once per batch. */
-function celebrateNewWins(feed: FeedItem[], me: Friend | undefined, friends: Friend[]) {
+function celebrateNewWins(feed: FeedItem[], me: Friend | undefined, friends: Person[]) {
   if (feedSeen === null) return;
   const seen = feedSeen;
   const win = feed.find((f) => f.id > seen && f.kind === "goal_hit" && f.createdBy === "agent" && f.friendId !== me?.id);
@@ -137,9 +136,8 @@ function queueRefresh() {
     const db = conn.db;
     const me = [...db.myFriend.iter()][0];
     const groups = [...db.myGroups.iter()];
-    const groupIds = new Set(groups.map((g) => g.id));
     const allFeed = [...db.myFeed.iter()].sort(byCreated);
-    const friends = [...db.friend.iter()];
+    const friends = [...db.people.iter()];
     const friendships = [...db.myFriendships.iter()];
     mirror(me, friends, friendships);
     celebrateNewWins(allFeed, me, friends);
@@ -152,12 +150,11 @@ function queueRefresh() {
       members: [...db.myMemberships.iter()],
       feed: allFeed.filter((f) => f.groupId === openGroupId),
       allFeed,
-      reactions: [...db.reaction.iter()],
-      plans: [...db.plan.iter()].filter((p) => groupIds.has(p.groupId)).sort(byCreated),
-      options: [...db.planOption.iter()],
-      votes: [...db.planVote.iter()],
-      goals: [...db.goal.iter()],
-      checkins: [...db.checkin.iter()].sort(byCreated),
+      reactions: [...db.myReactions.iter()],
+      plans: [...db.myPlans.iter()].sort(byCreated),
+      options: [...db.myPlanOptions.iter()],
+      votes: [...db.myPlanVotes.iter()],
+      goals: [...db.myGoals.iter()],
       myConsent: [...db.myConsent.iter()],
       mySettings: [...db.mySettings.iter()][0],
     });
@@ -211,8 +208,8 @@ function build(user: User, token: string | undefined) {
     .onConnect((c, _identity, token) => {
       saveToken(user.id, token);
       for (const table of [
-        c.db.friend, c.db.myFriendships, c.db.myGroups, c.db.myMemberships, c.db.myFeed, c.db.reaction, c.db.plan,
-        c.db.planOption, c.db.planVote, c.db.goal, c.db.checkin, c.db.myFriend, c.db.myConsent, c.db.mySettings,
+        c.db.people, c.db.myFriendships, c.db.myGroups, c.db.myMemberships, c.db.myFeed, c.db.myReactions, c.db.myPlans,
+        c.db.myPlanOptions, c.db.myPlanVotes, c.db.myGoals, c.db.myFriend, c.db.myConsent, c.db.mySettings,
       ] as { onInsert(cb: () => void): void; onDelete(cb: () => void): void; onUpdate?(cb: () => void): void }[]) {
         table.onInsert(queueRefresh);
         table.onDelete(queueRefresh);
@@ -228,10 +225,10 @@ function build(user: User, token: string | undefined) {
         })
         .onError(() => set({ status: "error", error: "Couldn't load your chats." }))
         .subscribe([
-          "SELECT * FROM friend", "SELECT * FROM my_friendships", "SELECT * FROM my_groups",
-          "SELECT * FROM my_memberships", "SELECT * FROM my_feed", "SELECT * FROM reaction", "SELECT * FROM plan",
-          "SELECT * FROM plan_option", "SELECT * FROM plan_vote", "SELECT * FROM goal",
-          "SELECT * FROM checkin", "SELECT * FROM my_friend", "SELECT * FROM my_consent",
+          "SELECT * FROM people", "SELECT * FROM my_friendships", "SELECT * FROM my_groups",
+          "SELECT * FROM my_memberships", "SELECT * FROM my_feed", "SELECT * FROM my_reactions", "SELECT * FROM my_plans",
+          "SELECT * FROM my_plan_options", "SELECT * FROM my_plan_votes", "SELECT * FROM my_goals",
+          "SELECT * FROM my_friend", "SELECT * FROM my_consent",
           "SELECT * FROM my_settings",
         ]);
     })
@@ -301,7 +298,7 @@ export function liveFriendId(userId: string): bigint | undefined {
   return /^f_\d+$/.test(userId) ? BigInt(userId.slice(2)) : undefined;
 }
 
-function remoteUser(f: Friend): User {
+function remoteUser(f: Person): User {
   let h = 0;
   for (const ch of f.username) h = (h * 31 + ch.charCodeAt(0)) | 0;
   return {
@@ -323,7 +320,7 @@ function remoteUser(f: Friend): User {
 let mirrored = "";
 
 /** Other signed-up people become users, and my friendships become connections. */
-function mirror(me: Friend | undefined, friends: Friend[], friendships: Friendship[]) {
+function mirror(me: Friend | undefined, friends: Person[], friendships: Friendship[]) {
   const localId = connectedUserId;
   if (!me || !localId) return;
   const toLocal = (id: bigint) => (id === me.id ? localId : remoteUserId(id));
@@ -366,7 +363,7 @@ export function directChatWith(friendId: bigint): FriendGroup | undefined {
 }
 
 /** Members of one of my chats, other than me. */
-export function chatMembers(s: LiveState, groupId: bigint): Friend[] {
+export function chatMembers(s: LiveState, groupId: bigint): Person[] {
   const ids = new Set(s.members.filter((m) => m.groupId === groupId).map((m) => m.friendId));
   return s.friends.filter((f) => ids.has(f.id) && f.id !== s.me?.id);
 }
@@ -378,7 +375,7 @@ export function chatTitle(s: LiveState, group: FriendGroup): string {
 }
 
 /** My accepted friends, as live friend rows. */
-export function liveFriends(s: LiveState): Friend[] {
+export function liveFriends(s: LiveState): Person[] {
   const me = s.me?.id;
   const ids = new Set(
     s.friendships.filter((f) => f.status === "accepted").map((f) => (f.fromId === me ? f.toId : f.fromId)),
@@ -511,14 +508,14 @@ export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[]) {
   // "Stay under" goals (screen time under 3h) aren't won by reaching the
   // number, so only "reach" goals go to the module, which marks them done.
   const shared = goals.filter((g) => g.userId === userId && g.shareWithFriends && !g.archived && g.direction !== "atMost");
-  const mine = [...c.db.goal.iter()].filter((g) => g.friendId === me.id);
+  const mine = [...c.db.myGoals.iter()].filter((g) => g.friendId === me.id);
   const run = async () => {
     for (const goal of shared) {
       const { total } = currentProgress(goal, logs);
       let remote = mine.find((g) => g.description === goal.title);
       if (!remote) {
         await c.reducers.setGoal({ description: goal.title, target: goal.target });
-        remote = [...c.db.goal.iter()].find((g) => g.friendId === me.id && g.description === goal.title);
+        remote = [...c.db.myGoals.iter()].find((g) => g.friendId === me.id && g.description === goal.title);
       }
       if (remote && remote.progress !== total) {
         await c.reducers.updateGoalProgress({ goalId: remote.id, progress: total });

@@ -44,7 +44,7 @@ export function App() {
           <Route path="friends" element={<ConnectionsPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
-        <Route path="/agents" element={<AgentNetworkPage />} />
+        <Route path="/agents" element={<Guard need="member"><AgentNetworkPage /></Guard>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>

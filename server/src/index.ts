@@ -9,6 +9,7 @@ import { SenderError, t } from 'spacetimedb/server';
 import { Timestamp } from 'spacetimedb';
 import spacetimedb, {
   CONSENT_SOURCES,
+  agentEvent,
   consent,
   createDefaults,
   feedItem,
@@ -16,8 +17,14 @@ import spacetimedb, {
   friendGroup,
   friendSettings,
   friendship,
+  goal,
   membership,
   nudge,
+  person,
+  plan,
+  planOption,
+  planVote,
+  reaction,
   type Ctx,
 } from './schema';
 import { greet } from './cast';
@@ -1087,6 +1094,88 @@ export const myFeed = spacetimedb.view(
   { public: true },
   t.array(feedItem.rowType),
   ctx => viewerGroupIds(ctx).flatMap(g => [...ctx.db.feedItem.groupId.filter(g)])
+);
+
+// Everyone signed up, so people can find each other. Where someone lives is
+// only for their friends, and nobody's login identity is ever shown.
+export const people = spacetimedb.view(
+  { public: true },
+  t.array(person),
+  ctx => {
+    const id = viewerFriendId(ctx);
+    if (id === undefined) return [];
+    const close = new Set<bigint>([id]);
+    for (const f of ctx.db.friendship.fromId.filter(id)) if (f.status === 'accepted') close.add(f.toId);
+    for (const f of ctx.db.friendship.toId.filter(id)) if (f.status === 'accepted') close.add(f.fromId);
+    return [...ctx.db.friend.iter()].map(f => ({
+      id: f.id,
+      name: f.name,
+      username: f.username,
+      avatar: f.avatar,
+      city: close.has(f.id) ? f.city : '',
+      timezone: close.has(f.id) ? f.timezone : '',
+    }));
+  }
+);
+
+// The viewer's own goals. Friends hear about wins from agent posts instead.
+export const myGoals = spacetimedb.view(
+  { public: true },
+  t.array(goal.rowType),
+  ctx => {
+    const id = viewerFriendId(ctx);
+    return id === undefined ? [] : [...ctx.db.goal.friendId.filter(id)];
+  }
+);
+
+// Reactions, plans, options and votes in the viewer's chats.
+export const myReactions = spacetimedb.view(
+  { public: true },
+  t.array(reaction.rowType),
+  ctx =>
+    viewerGroupIds(ctx)
+      .flatMap(g => [...ctx.db.feedItem.groupId.filter(g)])
+      .flatMap(item => [...ctx.db.reaction.feedItemId.filter(item.id)])
+);
+
+export const myPlans = spacetimedb.view(
+  { public: true },
+  t.array(plan.rowType),
+  ctx => viewerGroupIds(ctx).flatMap(g => [...ctx.db.plan.groupId.filter(g)])
+);
+
+export const myPlanOptions = spacetimedb.view(
+  { public: true },
+  t.array(planOption.rowType),
+  ctx =>
+    viewerGroupIds(ctx)
+      .flatMap(g => [...ctx.db.plan.groupId.filter(g)])
+      .flatMap(p => [...ctx.db.planOption.planId.filter(p.id)])
+);
+
+export const myPlanVotes = spacetimedb.view(
+  { public: true },
+  t.array(planVote.rowType),
+  ctx =>
+    viewerGroupIds(ctx)
+      .flatMap(g => [...ctx.db.plan.groupId.filter(g)])
+      .flatMap(p => [...ctx.db.planVote.planId.filter(p.id)])
+);
+
+// Agent activity in the viewer's chats, plus what their own agent did. An
+// event with no chat can hold things an agent then chose not to post, so only
+// the person it's about sees it.
+export const myAgentEvents = spacetimedb.view(
+  { public: true },
+  t.array(agentEvent.rowType),
+  ctx => {
+    const id = viewerFriendId(ctx);
+    if (id === undefined) return [];
+    const chats = new Set(viewerGroupIds(ctx));
+    return [...ctx.db.agentEvent.iter()].filter(e =>
+      e.groupId === 0n ? e.actorFriendId === id || e.targetFriendId === id : chats.has(e.groupId)
+    );
+  }
 );
 
 export const myConsent = spacetimedb.view(

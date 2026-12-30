@@ -132,6 +132,9 @@ export const Membership = __t.object("Membership", {
 });
 export type Membership = __Infer<typeof Membership>;
 
+export const MyAgentEvents = __t.object("MyAgentEvents", {});
+export type MyAgentEvents = __Infer<typeof MyAgentEvents>;
+
 export const MyConsent = __t.object("MyConsent", {});
 export type MyConsent = __Infer<typeof MyConsent>;
 
@@ -143,6 +146,9 @@ export type MyFriend = __Infer<typeof MyFriend>;
 
 export const MyFriendships = __t.object("MyFriendships", {});
 export type MyFriendships = __Infer<typeof MyFriendships>;
+
+export const MyGoals = __t.object("MyGoals", {});
+export type MyGoals = __Infer<typeof MyGoals>;
 
 export const MyGroups = __t.object("MyGroups", {});
 export type MyGroups = __Infer<typeof MyGroups>;
@@ -156,6 +162,18 @@ export type MyNudgeInbox = __Infer<typeof MyNudgeInbox>;
 export const MyNudgePreviews = __t.object("MyNudgePreviews", {});
 export type MyNudgePreviews = __Infer<typeof MyNudgePreviews>;
 
+export const MyPlanOptions = __t.object("MyPlanOptions", {});
+export type MyPlanOptions = __Infer<typeof MyPlanOptions>;
+
+export const MyPlanVotes = __t.object("MyPlanVotes", {});
+export type MyPlanVotes = __Infer<typeof MyPlanVotes>;
+
+export const MyPlans = __t.object("MyPlans", {});
+export type MyPlans = __Infer<typeof MyPlans>;
+
+export const MyReactions = __t.object("MyReactions", {});
+export type MyReactions = __Infer<typeof MyReactions>;
+
 export const MySettings = __t.object("MySettings", {});
 export type MySettings = __Infer<typeof MySettings>;
 
@@ -168,6 +186,19 @@ export const Nudge = __t.object("Nudge", {
   createdAt: __t.timestamp(),
 });
 export type Nudge = __Infer<typeof Nudge>;
+
+export const People = __t.object("People", {});
+export type People = __Infer<typeof People>;
+
+export const Person = __t.object("Person", {
+  id: __t.u64(),
+  name: __t.string(),
+  username: __t.string(),
+  avatar: __t.string(),
+  city: __t.string(),
+  timezone: __t.string(),
+});
+export type Person = __Infer<typeof Person>;
 
 export const Photo = __t.object("Photo", {
   id: __t.u64(),

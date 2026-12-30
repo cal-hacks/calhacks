@@ -1,7 +1,7 @@
-// Tables for the shared world state. Anything personal (raw stats, GPS,
-// consent, nudges, free time) is private: only the database
-// owner (the agent service) can read it. Browsers read their own private rows
-// through the per-caller views in index.ts.
+// Tables for the shared world state. Every table is private: only the database
+// owner (the agent service) can read it directly. Browsers read just the rows
+// they're allowed to see through the per-caller views in index.ts. Never mark
+// a table public: anyone can read those without an account.
 //
 // Enum-like columns are plain strings, validated in reducers, so the Python
 // agent service can pass them over the HTTP API without SATS enum encoding.
@@ -11,10 +11,10 @@ import { schema, table, t, type InferSchema, type ReducerCtx } from 'spacetimedb
 
 const id = () => t.u64().primaryKey().autoInc();
 
-// --- People (public, so friends can find each other by username) ---
+// --- People (found by username through the `people` view) ---
 
 export const friend = table(
-  { public: true },
+  {},
   {
     id: id(),
     // Bound when a browser joins or claims this friend; unset for seeded
@@ -179,10 +179,10 @@ export const agentIdentity = table(
   }
 );
 
-// --- Shared content (public) ---
+// --- Shared content ---
 
 export const photo = table(
-  { public: true },
+  {},
   {
     id: id(),
     friendId: t.u64().index('btree'),
@@ -194,7 +194,7 @@ export const photo = table(
 );
 
 export const goal = table(
-  { public: true },
+  {},
   {
     id: id(),
     friendId: t.u64().index('btree'),
@@ -206,7 +206,7 @@ export const goal = table(
 );
 
 export const checkin = table(
-  { public: true },
+  {},
   {
     id: id(),
     friendId: t.u64().index('btree'),
@@ -234,7 +234,7 @@ export const feedItem = table(
 );
 
 export const reaction = table(
-  { public: true },
+  {},
   {
     id: id(),
     feedItemId: t.u64().index('btree'),
@@ -244,7 +244,7 @@ export const reaction = table(
 );
 
 export const plan = table(
-  { public: true },
+  {},
   {
     id: id(),
     groupId: t.u64().index('btree'),
@@ -256,7 +256,7 @@ export const plan = table(
 );
 
 export const planOption = table(
-  { public: true },
+  {},
   {
     id: id(),
     planId: t.u64().index('btree'),
@@ -267,7 +267,7 @@ export const planOption = table(
 );
 
 export const planVote = table(
-  { public: true },
+  {},
   {
     id: id(),
     planId: t.u64().index('btree'),
@@ -277,10 +277,11 @@ export const planVote = table(
 );
 
 // What the agents are doing, for the Agent Network screen: who asked whom
-// for what, what was shared or kept private, searches, posts, votes. Labels
-// only, never raw data, so it's public. Written only by the agent service.
+// for what, what was shared or kept private, searches, posts, votes. Lines can
+// quote chats and what an agent considered sharing, so people read only their
+// own through my_agent_events. Written only by the agent service.
 export const agentEvent = table(
-  { public: true },
+  {},
   {
     id: id(),
     kind: t.string(), // trigger | request | reply | think | search | post | vote | react | say
@@ -292,6 +293,16 @@ export const agentEvent = table(
     createdAt: t.timestamp(),
   }
 );
+
+// What other people see of someone. Not a table: the `people` view returns it.
+export const person = t.row('Person', {
+  id: t.u64(),
+  name: t.string(),
+  username: t.string(),
+  avatar: t.string(),
+  city: t.string(), // '' unless you're friends
+  timezone: t.string(), // '' unless you're friends
+});
 
 const spacetimedb = schema({
   friend,

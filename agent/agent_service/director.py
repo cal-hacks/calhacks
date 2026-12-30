@@ -163,17 +163,17 @@ class Director:
         about = friends.get(item["friend_id"], {}).get("name", "").split(" ")[0] or "them"
         for i, fid in enumerate(chosen):
             emoji = self.rng.choice(WIN_REACTIONS[item["kind"]])
-            self.later(self.react(fid, item["id"], emoji, f"{about}’s post", delay=(2 + 2 * i, 4 + 2 * i)))
+            self.later(self.react(fid, item["group_id"], item["id"], emoji, f"{about}’s post", delay=(2 + 2 * i, 4 + 2 * i)))
         self.later(self.say(chosen[0], item["group_id"], item["id"], friends, delay=(6, 9), about=item))
 
-    async def react(self, fid: int, item_id: int, emoji: str, what: str, *, delay: tuple[float, float]) -> None:
+    async def react(self, fid: int, chat: int, item_id: int, emoji: str, what: str, *, delay: tuple[float, float]) -> None:
         await self.pause(*delay)
         try:
             await self.stdb.call("cast_react", friend_id=fid, feed_item_id=item_id, emoji=emoji)
         except ReducerRejected as e:
             log.info("Cast reaction skipped: %s", e)
             return
-        await EVENTS.emit("react", f"{await self.first(fid)} reacted {emoji} to {what}", actor=fid)
+        await EVENTS.emit("react", f"{await self.first(fid)} reacted {emoji} to {what}", actor=fid, group=chat)
 
     # --- conversation ---
 
@@ -278,7 +278,7 @@ class Director:
         cheer = [f for f in chat_members if f in cast]
         if locked is not None:
             for i, fid in enumerate(self.rng.sample(cheer, k=min(len(cheer), 2))):
-                self.later(self.react(fid, locked, "🎉", "the plan", delay=(1 + i, 2 + i)))
+                self.later(self.react(fid, plan["group_id"], locked, "🎉", "the plan", delay=(1 + i, 2 + i)))
 
     async def first(self, fid: int) -> str:
         rows = await self.stdb.sql(f"SELECT name FROM friend WHERE id = {fid}")
