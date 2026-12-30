@@ -944,3 +944,135 @@ describe('birthday and holiday reminders', () => {
     expect(days.map(d => d.day)).toEqual(['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22']);
   });
 });
+
+describe('goals saved to the account', () => {
+  const goal = (id: string, more = {}) => ({
+    id, title: 'Swim', category: 'fitness', period: 'weekly', target: 2, unit: 'times', direction: 'atLeast',
+    trackBy: 'manual', shareWithFriends: true, archived: false, createdAt: 1_790_000_000_123, ...more,
+  });
+  const log = (id: string, goalId: string, more = {}) =>
+    ({ id, goalId, amount: 1, date: today(), source: 'manual', createdAt: 1_790_000_100_456, ...more });
+  const sync = (p: Person, args = {}) => call(p.who, 'sync_goals', { today: today(), ...args });
+  const shared = async (p: Person, title = 'Swim') => (await all('select * from goal where friend_id = $1 and description = $2', [p.id, title]));
+  const age = (id: number) => all("update goal set created_at = now() - interval '1 day' where id = $1 returning id", [id]);
+
+  test('a device’s goals and history come back exactly, on any device', async () => {
+    const goals = [goal('g1', { place: 'YMCA' }), goal('g2', { title: 'Screen time', direction: 'atMost', shareWithFriends: false, createdAt: 1_790_000_000_999 })];
+    const logs = [log('l1', 'g1', { note: 'cold' }), log('l2', 'g2', { amount: 0, date: '2025-02-03', createdAt: 1_790_000_100_999 })];
+    const saved = { merged: {}, goals, logs };
+    expect(await sync(maya, { first: true, goals, logs })).toEqual(saved);
+    expect(await sync(maya, { first: true, goals, logs })).toEqual(saved); // sent twice
+    expect(await sync(maya)).toEqual(saved);
+    expect((await sync(sam)).goals).toEqual([]);
+  });
+
+  test('nobody else can read them, not even the agents', async () => {
+    await sync(maya, { first: true, goals: [goal('g1', { shareWithFriends: false })], logs: [log('l1', 'g1')] });
+    for (const t of ['my_goal', 'goal_log']) {
+      expect(await seen(maya, t), t).toHaveLength(1);
+      expect(await seen(sam, t), t).toEqual([]);
+      await expect(as(agent, `select * from ${t}`), t).rejects.toThrow(/permission denied/);
+    }
+    expect(await shared(maya)).toEqual([]);
+    await expect(sync({ who: agent, id: 0 })).rejects.toThrow(/permission denied/);
+  });
+
+  test('the same goal made on two devices becomes one, with both histories', async () => {
+    await sync(maya, { first: true, goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    for (let i = 0; i < 2; i++) {
+      const out = await sync(maya, { first: true, goals: [goal('gX', { title: 'swim', target: 9 }), goal('gY', { period: 'daily' })], logs: [log('lX', 'gX')] });
+      expect(out.merged).toEqual({ gX: 'g1' });
+      expect(out.goals.map((g: any) => [g.id, g.target])).toEqual([['g1', 2], ['gY', 2]]);
+      expect(out.logs.map((l: any) => [l.id, l.goalId])).toEqual([['l1', 'g1'], ['lX', 'g1']]);
+    }
+  });
+
+  test('a first sync overwrites nothing, and sample history isn’t doubled', async () => {
+    await sync(maya, { first: true, goals: [goal('s')], logs: [log('seed0', 's', { source: 'seed' })] });
+    await sync(maya, { goals: [goal('s', { title: 'Swim far' })] });
+    const out = await sync(maya, { first: true, goals: [goal('s')], logs: [log('seed0', 's', { source: 'seed', amount: 5 }), log('seed1', 's', { source: 'seed' }), log('mine', 's')] });
+    expect(out.goals[0].title).toBe('Swim far');
+    expect(out.logs.map((l: any) => [l.id, l.amount])).toEqual([['mine', 1], ['seed0', 1]]);
+  });
+
+  test('deleting takes the history and the shared goal; late history for it is dropped', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    expect(await shared(maya)).toMatchObject([{ progress: 1 }]);
+    await sync(maya, { gone_goals: ['g1'] });
+    expect(await sync(maya, { logs: [log('l2', 'g1')] })).toEqual({ merged: {}, goals: [], logs: [] });
+    expect(await shared(maya)).toEqual([]);
+    expect(await all('select * from goal_log')).toEqual([]);
+  });
+
+  test('carrying over keeps the shared goal and who it’s hidden from, also when renamed', async () => {
+    const id = await call(maya.who, 'set_goal', { description: 'Swim', target: 2 });
+    await call(maya.who, 'set_goal_sharing', { goal_id: id, friend_id: sam.id, share: false });
+    await sync(maya, { first: true, goals: [goal('g1')] });
+    await sync(maya, { goals: [goal('g1', { title: 'Swim more', target: 3 })] });
+    expect(await shared(maya, 'Swim more')).toMatchObject([{ id, target: 3 }]);
+    expect(await shared(maya)).toEqual([]);
+    expect(await seen(maya, 'hidden_goal')).toEqual([{ goal_id: id, friend_id: sam.id }]);
+    await sync(maya, { goals: [goal('g1', { title: 'Swim more', shareWithFriends: false })] });
+    expect(await shared(maya, 'Swim more')).toEqual([]);
+  });
+
+  test('two devices reach a goal together: one win, and a device with old news doesn’t undo it', async () => {
+    await sync(maya, { goals: [goal('g1')] });
+    const [{ id }] = await shared(maya);
+    await age(id);
+    await sync(maya, { logs: [log('phone', 'g1')] });
+    expect((await shared(maya))[0]).toMatchObject({ progress: 1, status: 'active', won_at: null });
+    await sync(maya, { logs: [log('laptop', 'g1')] });
+    expect((await shared(maya))[0].won_at).not.toBeNull();
+    await call(agent, 'post_goal_win', { goal_id: id, text: 'Maya swam 🎯' });
+    await sync(maya);
+    expect((await shared(maya))[0]).toMatchObject({ progress: 2, status: 'done', won_at: null });
+  });
+
+  test('a new period starts over, so the goal can be won again', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await sync(maya, { today: yesterday, goals: [goal('g1', { period: 'daily', target: 1 })], logs: [log('l1', 'g1', { date: yesterday })] });
+    const [{ id, status }] = await shared(maya);
+    expect(status).toBe('done');
+    await age(id);
+    await sync(maya, { logs: [log('l2', 'g1')] });
+    expect((await shared(maya))[0]).toMatchObject({ progress: 1, status: 'done' });
+    expect((await shared(maya))[0].won_at).not.toBeNull();
+  });
+
+  test('periods are the app’s: weeks from Monday, then month and year', async () => {
+    const day = new Date(today() + 'T12:00Z');
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const monday = new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * 86_400_000);
+    const first = { weekly: iso(monday), monthly: today().slice(0, 8) + '01', yearly: today().slice(0, 5) + '01-01' };
+    for (const [period, start] of Object.entries(first)) {
+      const before = iso(new Date(Date.parse(start + 'T12:00Z') - 86_400_000));
+      await sync(maya, { goals: [goal(period, { title: period, period, target: 99 })],
+        logs: [log(`${period}1`, period, { date: start }), log(`${period}2`, period, { date: before, amount: 50 })] });
+      expect((await shared(maya, period))[0].progress, period).toBe(1);
+    }
+  });
+
+  test('moving the target isn’t a win', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    await age((await shared(maya))[0].id);
+    await sync(maya, { goals: [goal('g1', { target: 1 })] });
+    expect((await shared(maya))[0]).toMatchObject({ target: 1, status: 'done', won_at: null });
+  });
+
+  test('other devices hear about a change, and only a change', async () => {
+    const heard = async (args = {}) => {
+      await db.exec('truncate realtime.messages');
+      await sync(maya, args);
+      return (await all("select topic from realtime.messages where payload ->> 'what' = 'goals'")).map(m => m.topic);
+    };
+    expect(await heard({ goals: [goal('g1')] })).toEqual([`friend:${maya.id}`]);
+    expect(await heard()).toEqual([]);
+  });
+
+  test('deleting the account deletes them', async () => {
+    await sync(maya, { goals: [goal('g1')], logs: [log('l1', 'g1')] });
+    await call(maya.who, 'delete_account');
+    expect([...(await all('select id from my_goal')), ...(await all('select id from goal_log'))]).toEqual([]);
+  });
+});

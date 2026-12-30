@@ -60,9 +60,11 @@ Two stores, as in `web/`:
 - **Live** (`src/lib/live.ts`, Supabase, see `supabase/`): accounts, profiles,
   friendships, chats, agent posts, plans and votes, plus what each person
   shares, and with whom (`src/lib/sharing.ts`).
-- **On the phone** (`src/lib/db.ts`, AsyncStorage): goal history. It only changes through `src/lib/api.ts`.
+- **On the phone** (`src/lib/db.ts`, AsyncStorage): a copy of your goals and
+  their history, so they work offline. They only change through `src/lib/api.ts`,
+  and `src/lib/goalSync.ts` saves them to your account.
 
-`live.ts`, `rows.ts` and `sharing.ts` are the same files in `web/`; change both.
+`live.ts`, `goalSync.ts`, `rows.ts` and `sharing.ts` are the same files in `web/`; change both.
 
 **Calendar:** iOS keeps every calendar account (iCloud, Google, Outlook) in one
 store. With calendar sharing on, the app sends the next week's busy times

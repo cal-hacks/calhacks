@@ -31,13 +31,17 @@ it stops. The apps use it by default in development.
   `vote_plan`, ...), which check the rules. A refusal has code `P0001` and a
   message meant for people.
 - **Live updates:** when something changes, the database sends `{"what": "feed"}`
-  (or `reactions`, `plans`, `social`, `me`, `reminders`, `agents`) to the private channel
+  (or `reactions`, `plans`, `social`, `me`, `goals`, `reminders`, `agents`) to the private channel
   `friend:<id>` of everyone who may see it, and the app reads that part again.
   The content itself never goes over the channel.
 - **Notifications:** triggers queue who should hear about what in `app.push`. The
   agent service calls `claim_pushes()` every few seconds, sends what's due, and
   settles it with `finish_pushes()`. Quiet hours, mutes, bundling and wording
   are all decided in `claim_pushes()`.
+- **Goals:** a person's goals and history are in `my_goal` and `goal_log`, which
+  only they can read. `sync_goals()` saves what changed on a device and returns
+  everything. Goals the agents may share also get a row in `goal`, with this
+  period's progress, which `sync_goals()` keeps in step.
 - **Reminders:** `my_reminders()` works out which friends' birthdays and chosen
   holidays fall in the next week each time an app asks. Holidays that move, such
   as Easter and Diwali, have dates up to 2029 in `holiday_date`; add more after.
