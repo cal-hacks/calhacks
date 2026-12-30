@@ -27,6 +27,11 @@ class Settings:
     public_url: str
 
 
+def plans_per_day() -> int:
+    """How many plans one chat can ask for in 24 hours; 0 means no limit."""
+    return int(os.environ.get("PLANS_PER_DAY") or 5)
+
+
 def load_settings() -> Settings:
     url, key = os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_SECRET_KEY", "")
     if not url or not key:

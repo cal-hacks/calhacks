@@ -44,6 +44,20 @@ it stops. The apps use it by default in development.
 - **Agents:** the agent service uses the secret key, which skips row level
   security. Only it can post as an agent.
 
+## What Claude costs
+
+One row per Claude call lands in `app.claude_call`, which no app can read. In the
+SQL Editor:
+
+```sql
+select * from app.claude_costs;                              -- by day and purpose
+select date_trunc('month', called_at) as month, sum(cost_usd) from app.claude_call group by 1;
+```
+
+`unknown_cost` counts calls the agent service stopped waiting for (a plan search
+over 30 seconds). Claude may still bill those, so the invoice in the Claude Console
+can be higher than these totals.
+
 ## Setting up the real project
 
 1. Create a project at supabase.com (the free plan allows 2 active projects).

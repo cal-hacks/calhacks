@@ -30,6 +30,7 @@ from uagents_core.contrib.protocols.chat import (
 from . import heartbeat
 from .config import load_settings
 from .coordinator import answer
+from .costs import COSTS
 from .director import Director
 from .events import EVENTS
 from .group import Friend, FriendUpdate, demo_group_id, friend_update, group_friends
@@ -173,6 +174,7 @@ def coordinator_agent(
     director = Director(db, llm)
     # What the agents do shows up live on the Agent Network screen (web /agents).
     EVENTS.use(db)
+    COSTS.use(db)
 
     @agent.on_interval(period=3.0)
     async def watch(ctx: Context):

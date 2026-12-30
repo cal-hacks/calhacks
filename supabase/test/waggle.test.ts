@@ -44,7 +44,7 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'log_claude_call', 'shared_in_chat', 'post_recaps', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
@@ -942,5 +942,26 @@ describe('birthday and holiday reminders', () => {
     expect(gaps).toEqual([]);
     const days = await all("select day::text from holiday_date where holiday_key = 'thanksgiving' order by 1 limit 4");
     expect(days.map(d => d.day)).toEqual(['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22']);
+  });
+});
+
+describe('what Claude costs', () => {
+  const spent = { purpose: 'plan', model: 'claude-opus-5-5', input_tokens: 9000, output_tokens: 800, cache_read_tokens: 0, cache_write_tokens: 0, searches: 3, cost_usd: 0.082 };
+
+  test('calls add up by day and purpose, and unknown costs are counted apart', async () => {
+    await call(agent, 'log_claude_call', spent);
+    await call(agent, 'log_claude_call', { ...spent, cost_usd: 0.1 });
+    await call(agent, 'log_claude_call', { ...spent, searches: 0, cost_usd: null });
+    const [row] = await all('select * from app.claude_costs');
+    expect(row).toMatchObject({ purpose: 'plan', calls: 3, unknown_cost: 1, searches: 6, cost_usd: '0.1820' });
+    await expect(as(maya.who, 'select * from app.claude_costs')).rejects.toThrow(/permission denied/);
+    await expect(call(maya.who, 'log_claude_call', spent)).rejects.toThrow(/permission denied/);
+  });
+
+  test('the coordinator can leave a chat a note, and it notifies nobody', async () => {
+    const before = await all('select count(*)::int as n from app.push');
+    await call(agent, 'post_feed_item', { group_id: group, friend_id: 0, kind: 'note', text: "I've reached my limit" });
+    expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ kind: 'note', friend_id: 0, created_by: 'agent' });
+    expect(await all('select count(*)::int as n from app.push')).toEqual(before);
   });
 });

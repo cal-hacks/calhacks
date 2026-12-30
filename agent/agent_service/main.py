@@ -21,6 +21,7 @@ from app.main import router as coach_router
 from . import canvas, heartbeat
 from .auth import current_friend
 from .config import load_settings
+from .costs import COSTS
 from .google_calendar import GoogleToken, OAuthClient, TokenStore, refresh_due, sync_device_busy, sync_friend
 from .google_oauth import router as google_oauth_router
 from .ingest import router as ingest_router
@@ -51,6 +52,7 @@ async def lifespan(app: FastAPI):
     # Tests replace app.state.db, .google and .tokens before the first request.
     if not hasattr(app.state, "db"):
         app.state.db = Db(settings.supabase_url, settings.supabase_secret_key)
+    COSTS.use(app.state.db)
     if not hasattr(app.state, "google"):
         app.state.google = httpx.AsyncClient(timeout=10)
     if not hasattr(app.state, "tokens"):
