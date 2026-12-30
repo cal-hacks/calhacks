@@ -57,3 +57,35 @@ Two stores:
   Only when it's set explicitly, Outlook / Apple calendar connect redirects to
   `${VITE_AGENT_API_URL}/oauth/<provider>/start?user_id=…&return_to=…` and expects
   a redirect back with `?connected=<provider>&account=<email>`.
+
+## Moving the site to its own address
+
+`vercel.json` sends `calhacks-alpha.vercel.app` to `joinwaggle.app` (a placeholder
+until the name is chosen). **Deploy that redirect last**: before the new address
+works it takes the site down.
+
+Browsers keep logins, goal history, notifications and the Home Screen app per
+address, so none of them move by themselves. People sign in again, add the new
+site to their Home Screen and turn notifications on there. Goals that are only on
+the device would be out of reach behind the redirect, so first ship goal history
+in the database and have everyone open the old site once.
+
+1. Vercel → the project → Settings → Domains: add the new address, and set the
+   DNS records it shows. Keep `calhacks-alpha.vercel.app` on the project.
+2. Google Cloud → the web client → Authorized JavaScript origins: add the new
+   address, and keep the old one for now. Check sign-in on the new address.
+3. Custom domain only: Render → the agent service → Settings → Custom Domains:
+   add `api.<domain>`. Leave the `onrender.com` address on; the site, the Health
+   Shortcut and `supabase/keep_awake.sql` use it.
+4. Custom domain only: in the same Google client, add
+   `https://api.<domain>/oauth/google/callback` to the redirect URIs. Then set
+   `AGENT_PUBLIC_URL=https://api.<domain>` on Render and connect a calendar.
+   Calendars that are already connected keep working.
+5. Google Cloud → Branding: change the home page and privacy policy links and the
+   authorized domain. Verify the domain in Search Console, then submit the brand.
+6. Merge the redirect. Check that an old invite link lands on the new address
+   with its `?invite=` intact.
+
+Nothing to change: `WEB_ORIGINS` (it is `*`), Supabase sign-in (it checks Google's
+ID token and never redirects), invite links (they use the current address) and the
+iPhone app (it doesn't mention the site).
