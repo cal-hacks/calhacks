@@ -8,6 +8,7 @@ import { Avatar } from "../components/Avatar";
 import { NotificationSettings } from "../components/Notifications";
 import { Toggle } from "../components/Toggle";
 import { PermissionCards } from "../components/PermissionCards";
+import { ReminderSettings } from "../components/ReminderSettings";
 
 export function SettingsPage() {
   const me = currentUser(useDB())!;
@@ -25,6 +26,13 @@ export function SettingsPage() {
           <p className="muted small">Add another calendar or change what your agent can see.</p>
         </div>
         <PermissionCards />
+      </section>
+      <section className="stack">
+        <div className="section-head">
+          <h2>Birthdays & holidays</h2>
+          <p className="muted small">A nudge when there's a good reason to get together.</p>
+        </div>
+        <ReminderSettings />
       </section>
       <AccountSection me={me} />
     </div>

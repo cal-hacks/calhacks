@@ -55,7 +55,7 @@ describe('privacy', () => {
   });
 
   test('data only the agent service needs is hidden from everyone else', async () => {
-    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret', 'held_post']) {
+    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret', 'held_post', 'reminder_hidden']) {
       await expect(seen(maya, t), t).rejects.toThrow(/permission denied/);
     }
   });
@@ -758,6 +758,23 @@ describe('notifications', () => {
     expect(JSON.stringify(pushes)).not.toContain('20 miles');
   });
 
+  test('a win hidden from someone, or held for a recap, doesn’t notify them', async () => {
+    const goal = await call(maya.who, 'set_goal', { description: 'Run 30 miles', target: 30 });
+    await db.query("update goal set created_at = now() - interval '1 hour' where id = $1", [goal]);
+    await call(maya.who, 'set_goal_sharing', { goal_id: goal, friend_id: sam.id, share: false });
+    await call(maya.who, 'set_sharing', { friend_ids: [jordan.id], frequency: 'weekly', shares: ['goals'] });
+    await call(maya.who, 'update_goal_progress', { goal_id: goal, progress: 30 });
+    await call(agent, 'post_goal_win', { goal_id: goal, text: 'Maya ran 30 miles' });
+    const pushes = await claim();
+    expect(to(pushes, riley)).toMatchObject([{ title: 'Maya shared a win' }]);
+    expect([...to(pushes, sam), ...to(pushes, jordan)]).toEqual([]);
+    await finish(pushes);
+    await call(agent, 'post_recaps', { now: new Date(Date.now() + 8 * 86400e3).toISOString() });
+    const recap = await claim();
+    expect(to(recap, jordan)).toMatchObject([{ title: 'Maya shared a win' }]);
+    expect(to(recap, sam)).toEqual([]);
+  });
+
   test('a friend request, unless it was already answered', async () => {
     const nina = await signUp('nina');
     const omar = await signUp('omar');
@@ -805,5 +822,125 @@ describe('notifications', () => {
     expect(await call(agent, 'keep_vapid_key', { value: 'a' })).toBe('a');
     expect(await call(agent, 'keep_vapid_key', { value: 'b' })).toBe('a');
     await db.query("delete from secret where key = 'vapid_key'");
+  });
+});
+
+describe('birthday and holiday reminders', () => {
+  /** A date `days` from today where Maya and Sam's friends live. */
+  const inDays = async (days: number, who: Person) =>
+    (await all(`select d::text as day, extract(month from d)::int as month, extract(day from d)::int as dom
+      from (select app.local_day($1, now()) + $2::int as d) t`, [who.id, days]))[0];
+  const birthday = async (p: Person, days: number, seenBy: Person) => {
+    const d = await inDays(days, seenBy);
+    await call(p.who, 'set_birthday', { month: d.month, day: d.dom });
+    return d.day as string;
+  };
+  const reminders = (p: Person) => as(p.who, 'select *, day::text as day from my_reminders()');
+  const keys = async (p: Person) => (await reminders(p)).map(r => r.key);
+
+  beforeEach(() => db.exec('delete from reminder_settings; delete from reminder_hidden'));
+
+  test('friends get a heads-up from a week before, and again on the day', async () => {
+    const day = await birthday(maya, 7, sam);
+    expect(await reminders(sam)).toMatchObject([
+      { key: `birthday:${maya.id}:${day}:soon`, kind: 'birthday', day, days_away: 7, friend_id: maya.id, name: 'Maya Chen' }]);
+    await birthday(maya, 8, sam);
+    expect(await reminders(sam)).toEqual([]);
+    const today = await birthday(maya, 0, sam);
+    expect(await keys(sam)).toEqual([`birthday:${maya.id}:${today}:today`]);
+    await birthday(maya, -1, sam);
+    expect(await reminders(sam)).toEqual([]);
+  });
+
+  test('only friends hear about it, and nobody can look a birthday up', async () => {
+    await birthday(maya, 3, sam);
+    const nina = await signUp('nina');
+    await call(nina.who, 'send_friend_request', { to_id: maya.id }); // asking isn't enough
+    expect(await reminders(nina)).toEqual([]);
+    expect(await reminders(maya)).toEqual([]); // no reminder of your own
+    await call(maya.who, 'accept_friend_request', { from_id: nina.id });
+    expect(await reminders(nina)).toHaveLength(1);
+    await call(nina.who, 'remove_friend', { friend_id: maya.id });
+    expect(await reminders(nina)).toEqual([]);
+    expect(await seen(sam, 'reminder_settings')).toEqual([]);
+    expect(await seen(maya, 'reminder_settings')).toHaveLength(1);
+    expect(await as(await newLogin(), 'select * from my_reminders()')).toEqual([]);
+  });
+
+  test('removing it, or turning birthdays off, stops the reminders', async () => {
+    await birthday(maya, 3, sam);
+    await call(sam.who, 'set_reminders', { birthdays: false, holidays: [] });
+    expect(await reminders(sam)).toEqual([]);
+    expect(await reminders(jordan)).toHaveLength(1);
+    await call(maya.who, 'set_birthday', { month: null, day: null });
+    expect(await reminders(jordan)).toEqual([]);
+  });
+
+  test('changing settings keeps your birthday, and the other way round', async () => {
+    await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['diwali'] });
+    await call(maya.who, 'set_birthday', { month: 2, day: 29 });
+    await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['holi', 'nonsense', 'diwali', 'holi'] });
+    expect(await seen(maya, 'reminder_settings')).toEqual([
+      { friend_id: maya.id, birth_month: 2, birth_day: 29, birthdays: false, holidays: ['holi', 'diwali'] }]);
+  });
+
+  test('refuses days that don’t exist', async () => {
+    for (const [month, day] of [[2, 30], [13, 1], [4, 31], [0, 1]]) {
+      await expect(call(maya.who, 'set_birthday', { month, day })).rejects.toThrow(/isn’t in the calendar/);
+    }
+    await expect(call(maya.who, 'set_birthday', { month: 5, day: null })).rejects.toThrow(/both/);
+  });
+
+  test('birthdays roll over the new year, and Feb 29 falls on the 28th in other years', async () => {
+    const next = async (m: number, d: number, today: string) =>
+      (await all('select app.next_birthday($1, $2, $3)::text as d', [m, d, today]))[0].d;
+    expect(await next(1, 2, '2026-12-29')).toBe('2027-01-02');
+    expect(await next(12, 29, '2026-12-29')).toBe('2026-12-29');
+    expect(await next(2, 29, '2027-02-01')).toBe('2027-02-28');
+    expect(await next(2, 29, '2028-02-01')).toBe('2028-02-29');
+    expect(await next(12, 31, '2027-01-01')).toBe('2027-12-31');
+  });
+
+  test('holidays are only the ones you picked, and only you know', async () => {
+    const soon = (await inDays(2, sam)).day;
+    await db.query("insert into holiday_date values ('diwali', $1), ('easter', $1) on conflict do nothing", [soon]);
+    expect(await reminders(sam)).toEqual([]);
+    await call(sam.who, 'set_reminders', { birthdays: true, holidays: ['diwali'] });
+    expect(await reminders(sam)).toMatchObject([{ kind: 'holiday', name: 'Diwali', day: soon, approximate: true }]);
+    expect(await reminders(maya)).toEqual([]);
+    expect(await seen(maya, 'reminder_settings')).toEqual([]);
+    await db.query('delete from holiday_date where day = $1', [soon]);
+  });
+
+  test('putting one away hides just that one, for just you', async () => {
+    await birthday(maya, 3, sam);
+    const [key] = await keys(sam);
+    await call(sam.who, 'hide_reminder', { key });
+    await call(sam.who, 'hide_reminder', { key: 'made up' });
+    expect(await reminders(sam)).toEqual([]);
+    expect(await reminders(jordan)).toHaveLength(1);
+    expect(await all('select key from reminder_hidden')).toEqual([{ key }]);
+    await birthday(maya, 0, sam);
+    expect(await reminders(sam)).toHaveLength(1);
+  });
+
+  test('friends’ apps hear about a new birthday, but not about your holidays', async () => {
+    const heard = async (action: () => Promise<unknown>) => {
+      await db.exec('truncate realtime.messages');
+      await action();
+      return (await all("select distinct topic from realtime.messages where payload ->> 'what' = 'reminders'")).map(m => m.topic);
+    };
+    expect(await heard(() => call(maya.who, 'set_reminders', { birthdays: true, holidays: ['holi'] }))).toEqual([`friend:${maya.id}`]);
+    const topics = await heard(() => call(maya.who, 'set_birthday', { month: 5, day: 1 }));
+    expect(topics).toContain(`friend:${sam.id}`);
+    expect(topics).toContain(`friend:${maya.id}`);
+  });
+
+  test('every holiday has a date in each of the next years, and Thanksgiving is a fourth Thursday', async () => {
+    const gaps = await all(`select h.key, y from holiday h cross join generate_series(2027, 2029) y
+      where (select count(*) from holiday_date d where d.holiday_key = h.key and extract(year from d.day) = y) <> 1`);
+    expect(gaps).toEqual([]);
+    const days = await all("select day::text from holiday_date where holiday_key = 'thanksgiving' order by 1 limit 4");
+    expect(days.map(d => d.day)).toEqual(['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22']);
   });
 });

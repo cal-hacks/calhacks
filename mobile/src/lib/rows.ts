@@ -111,6 +111,37 @@ export interface FriendSettings {
   nudgePreview: boolean;
 }
 
+/** A friend's birthday or a holiday I picked, coming up within a week. */
+export interface Reminder {
+  key: string;
+  kind: "birthday" | "holiday";
+  /** YYYY-MM-DD */
+  day: string;
+  daysAway: number;
+  /** Whose birthday; 0 for a holiday. */
+  friendId: number;
+  /** The friend's or the holiday's name. */
+  name: string;
+  emoji: string;
+  /** The date can shift a day by place or moon sighting. */
+  approximate: boolean;
+}
+
+export interface ReminderSettings {
+  birthMonth: number | null;
+  birthDay: number | null;
+  /** Remind me of friends' birthdays. */
+  birthdays: boolean;
+  /** Keys of the holidays I picked. */
+  holidays: string[];
+}
+
+export interface Holiday {
+  key: string;
+  name: string;
+  emoji: string;
+}
+
 export interface AgentEvent {
   id: number;
   kind: string;
