@@ -147,6 +147,16 @@ async def test_consent_off_is_skipped_and_retried_later(store):
     assert db.blocks()
 
 
+async def test_calendar_switched_off_never_asks_google(store):
+    db, google = CalendarDb(), FakeGoogle()
+    db.tables["consent"] = [{"id": 1, "friend_id": 1, "source": "calendar", "share_level": "off"}]
+    assert await sync_friend(db.client(), google.client(), store, 1, now=NOW) == "skipped"
+    assert google.requests == [] and db.calls == [] and 1 in store.tokens
+
+    db.tables["consent"][0]["share_level"] = "planning_only"
+    assert await sync_friend(db.client(), google.client(), store, 1, now=NOW) == "synced"
+
+
 @pytest.mark.parametrize("status", [401, 403])
 async def test_refused_token_is_dropped(store, status):
     db = CalendarDb()

@@ -99,6 +99,11 @@ export async function connectGoogleCalendar(): Promise<string | null> {
   return typeof params.account === "string" ? params.account : "Google account";
 }
 
+/** After calendars are turned off: the service forgets our Google login and revokes it at Google. */
+export function disconnectGoogle() {
+  agentPost("/oauth/google/disconnect", {}).catch((e) => console.warn("Waggle calendar disconnect:", e instanceof Error ? e.message : e));
+}
+
 // ---------- photos and screenshots ----------
 
 type Exif = Record<string, unknown> | null | undefined;

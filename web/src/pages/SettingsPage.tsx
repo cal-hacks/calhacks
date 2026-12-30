@@ -177,7 +177,7 @@ function AccountSection({ me }: { me: User }) {
       <h2 className="card-title">Account</h2>
       <p className="muted small">
         Signed in as <strong>@{me.username}</strong>
-        {me.authProvider === "google" ? ` with Google (${me.email})` : me.email ? ` (${me.email})` : ""}.
+        {me.authProvider === "google" ? ` with Google (${me.email})` : me.email ? ` (${me.email})` : ""}. <a href="/privacy.html">Privacy policy</a>
       </p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="row-actions wrap spread">

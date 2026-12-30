@@ -128,6 +128,12 @@ export async function connectCalendar(emailHint?: string): Promise<CalendarConne
   return account ? { status: "connected", account } : { status: "cancelled" };
 }
 
+/** After Disconnect: the service forgets our Google login and revokes it at Google. */
+export function disconnectGoogle() {
+  sessionStorage.removeItem(CALENDAR_TOKEN_KEY);
+  agentPost("/oauth/google/disconnect", {}).catch((e) => console.warn("Waggle calendar disconnect:", e instanceof Error ? e.message : e));
+}
+
 /** Ask the browser for location. Resolves with the permission outcome. */
 export function requestLocation(): Promise<"granted" | "denied"> {
   return new Promise((resolve) => {

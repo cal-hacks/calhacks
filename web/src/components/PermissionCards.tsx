@@ -4,7 +4,7 @@ import { useDB } from "../lib/db";
 import { currentUser, permissionsOf, setCalendar, setPermissions } from "../lib/api";
 import { CALENDAR_PROVIDERS } from "../lib/meta";
 import { shareForPlanning } from "../lib/live";
-import { connectCalendar, requestLocation } from "../lib/integrations";
+import { connectCalendar, disconnectGoogle, requestLocation } from "../lib/integrations";
 import type { CalendarProvider, ScreenTimeMethod } from "../lib/types";
 import { Segmented } from "./Toggle";
 
@@ -79,7 +79,7 @@ export function PermissionCards({ only }: { only?: Section[] } = {}) {
                   {c.connected && c.account && <small className="muted">{c.account}</small>}
                 </span>
                 {c.connected ? (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCalendar(p.key, false)}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setCalendar(p.key, false); disconnectGoogle(); }}>
                     Disconnect
                   </button>
                 ) : (

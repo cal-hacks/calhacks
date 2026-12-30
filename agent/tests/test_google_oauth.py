@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_service import google_oauth
-from agent_service.google_calendar import FREEBUSY_URL, TOKEN_URL, GoogleToken, OAuthClient, TokenStore, sync_friend
+from agent_service.google_calendar import FREEBUSY_URL, REVOKE_URL, TOKEN_URL, GoogleToken, OAuthClient, TokenStore, sync_friend
 from tests.test_google_calendar import MAYA_TOKEN, NOW, CalendarDb
 
 AUTH = {"Authorization": f"Bearer {MAYA_TOKEN}"}
@@ -26,6 +26,8 @@ class FakeGoogle:
     def __init__(self, refresh_ok=True):
         self.refresh_ok = refresh_ok
         self.forms: list[dict] = []
+        self.revoked: list[str] = []
+        self.revoke_status = 200
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if str(request.url) == TOKEN_URL:
@@ -39,6 +41,11 @@ class FakeGoogle:
             if not self.refresh_ok:
                 return httpx.Response(400, json={"error": "invalid_grant"})
             return httpx.Response(200, json={"access_token": "ya29.renewed", "expires_in": 3599})
+        if str(request.url) == REVOKE_URL:
+            self.revoked.append(parse_qs(request.content.decode())["token"][0])
+            if self.revoke_status == 0:
+                raise httpx.ConnectError("down", request=request)
+            return httpx.Response(self.revoke_status, json={})
         assert str(request.url) == FREEBUSY_URL
         return httpx.Response(200, json={"calendars": {"primary": {"busy": []}}})
 
@@ -149,3 +156,22 @@ async def test_refused_refresh_drops_the_token(tmp_path):
     store.put(1, GoogleToken("ya29.old", NOW - timedelta(minutes=5), refresh_token="1//revoked"))
     assert await sync_friend(db.client(), google.client(), store, 1, now=NOW, oauth=OAUTH) == "expired"
     assert 1 not in store.tokens
+
+
+@pytest.mark.parametrize(("status", "confirmed"), [(200, True), (400, True), (503, False), (0, False)])
+def test_disconnect_forgets_the_login_and_revokes_it(api, status, confirmed):
+    client, _, google, app = api
+    google.revoke_status = status
+    app.state.tokens.put(1, GoogleToken("ya29.a", NOW, refresh_token="1//refresh"))
+    app.state.tokens.put(2, GoogleToken("ya29.b", NOW, refresh_token="1//other"))
+    r = client.post("/oauth/google/disconnect", headers=AUTH)
+    assert r.json() == {"revoked": confirmed}
+    assert google.revoked == ["1//refresh"]
+    assert set(app.state.tokens.tokens) == {2}
+
+
+def test_disconnect_needs_a_friend_and_is_fine_when_not_connected(api):
+    client, _, google, _ = api
+    assert client.post("/oauth/google/disconnect").status_code == 401
+    assert client.post("/oauth/google/disconnect", headers=AUTH).json() == {"revoked": True}
+    assert google.revoked == []

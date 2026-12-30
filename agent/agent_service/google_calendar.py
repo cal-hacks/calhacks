@@ -39,6 +39,7 @@ Block = tuple[datetime, datetime]
 
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
 @dataclass
@@ -76,6 +77,25 @@ async def refresh_access_token(http: httpx.AsyncClient, oauth: OAuthClient, toke
     token.access_token = body["access_token"]
     token.expires_at = now + timedelta(seconds=int(body.get("expires_in", 3600)))
     return True
+
+
+async def disconnect(http: httpx.AsyncClient, store: "TokenStore", friend_id: int) -> bool:
+    """Forget a friend's Google login and hand the access back to Google.
+
+    Ours goes first, so it's gone even if Google can't be reached. Returns
+    whether Google confirmed (also true when there was nothing to revoke).
+    """
+    token = store.tokens.get(friend_id)
+    if token is None:
+        return True
+    store.drop(friend_id)
+    try:
+        r = await http.post(REVOKE_URL, data={"token": token.refresh_token or token.access_token})
+    except httpx.HTTPError:
+        log.warning("Couldn't reach Google to revoke friend %s's access", friend_id)
+        return False
+    # 400: the token had already expired or been revoked.
+    return r.status_code in (200, 400)
 
 
 class TokenStore:
@@ -204,6 +224,11 @@ async def sync_friend(
     token = store.tokens.get(friend_id)
     if token is None:
         return "no_token"
+    consent = await db.select("consent", "share_level", friend_id=friend_id, source="calendar")
+    if consent and consent[0]["share_level"] == "off":
+        # Switched off: don't read their calendar at all until it's back on.
+        token.synced_at = None
+        return "skipped"
     # Renew a minute early so a sync never runs on a token about to expire.
     if token.expires_at <= now + timedelta(minutes=1):
         if not (token.refresh_token and oauth and await refresh_access_token(http, oauth, token, now)):

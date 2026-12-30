@@ -5,6 +5,7 @@ import { useDB } from "../lib/db";
 import { currentUser, permissionsOf, setCalendar, setPermissions } from "../lib/api";
 import { CALENDAR_PROVIDERS } from "../lib/meta";
 import { requestCalendarAccess, requestLocation, requestPhotos } from "../lib/integrations";
+import { disconnectGoogle } from "../lib/agentApi";
 import {
   SELECTION_ID,
   deviceActivity,
@@ -51,6 +52,7 @@ export function PermissionCards({ only }: { only?: Section[] } = {}) {
   const onCalendarOff = () => {
     setPermissions({ calendarAccounts: [] });
     for (const p of CALENDAR_PROVIDERS) setCalendar(p.key, false);
+    disconnectGoogle();
   };
 
   const onLocation = async () => {
