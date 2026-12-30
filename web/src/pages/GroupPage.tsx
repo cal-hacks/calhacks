@@ -21,6 +21,7 @@ import {
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
+import { GroupPreferences } from "../components/GroupPreferences";
 import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
 import { BeeLogo } from "../components/ui";
@@ -209,6 +210,7 @@ function AddMembers({ live, group }: { live: LiveState; group: FriendGroup }) {
 
 function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   const [adding, setAdding] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [text, setText] = useState("");
   const [asCheckin, setAsCheckin] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -271,8 +273,11 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
               </span>
             ))}
           </div>
-          <div className="row-actions">
+          <div className="row-actions wrap">
             <MuteButton groupId={group.id} onError={setError} />
+            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={choosing} onClick={() => setChoosing((v) => !v)}>
+              {choosing ? "Close preferences" : "Plan preferences"}
+            </button>
             {!group.isDirect && (<>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding((v) => !v)}>{adding ? "Done" : "Add friends"}</button>
               <button
@@ -289,6 +294,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         </div>
       </header>
       {adding && <AddMembers live={live} group={group} />}
+      {choosing && <GroupPreferences key={group.id} groupId={group.id} />}
 
       <section className="chat" aria-live="polite">
         {live.feed.length === 0 && <p className="empty">No messages yet. Say hi!</p>}
@@ -403,21 +409,28 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
       {options.map((o) => {
         const picked = plan.confirmedOptionId === o.id;
         return (
-          <button
-            key={String(o.id)}
-            type="button"
-            className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
-            disabled={plan.status !== "open"}
-            onClick={() => votePlan(plan.id, o.id).catch(() => {})}
-          >
-            <span className="plan-label">{o.label}</span>
-            {o.detail && <span className="small muted">{o.detail}</span>}
-            <span className="plan-voters">
-              {voters(o.id).map((name, i) => (
-                <Avatar key={i} name={name} size={26} />
-              ))}
-            </span>
-          </button>
+          <div key={String(o.id)} className="plan-choice">
+            <button
+              type="button"
+              className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
+              disabled={plan.status !== "open"}
+              onClick={() => votePlan(plan.id, o.id).catch(() => {})}
+            >
+              <span className="plan-label">{o.label}</span>
+              {o.detail && <span className="small muted">{o.detail}</span>}
+              <span className="plan-voters">
+                {voters(o.id).map((name, i) => (
+                  <Avatar key={i} name={name} size={26} />
+                ))}
+              </span>
+            </button>
+            {plan.status !== "cancelled" && (o.link || o.mapLink) && (
+              <span className="plan-links small">
+                {o.link && <a href={o.link} target="_blank" rel="noopener noreferrer" aria-label={`Details and booking for ${o.label}`}>Details & booking ↗</a>}
+                {o.mapLink && <a href={o.mapLink} target="_blank" rel="noopener noreferrer" aria-label={`Map for ${o.label}`}>Map ↗</a>}
+              </span>
+            )}
+          </div>
         );
       })}
       {plan.status === "open" && (

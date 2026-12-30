@@ -109,6 +109,9 @@
 .plan-option:disabled { cursor: default; }
 .plan-option.voted { background: var(--honey); }
 .plan-option.picked { background: var(--honey); box-shadow: var(--shadow-hard); }
+.plan-choice { display: flex; flex-direction: column; gap: 2px; }
+.plan-links { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0 6px 6px; }
+.plan-links a { padding: 4px 0; }
 .plan-label { font-size: 19px; flex: 1 1 200px; }
 .plan-voters { margin-left: auto; display: flex; }
 .plan-voters .avatar + .avatar { margin-left: -8px; }

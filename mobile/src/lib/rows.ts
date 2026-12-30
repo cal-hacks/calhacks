@@ -68,6 +68,10 @@ export interface PlanOption {
   planId: number;
   label: string;
   detail: string;
+  /** A page to book or read more; "" if there isn't one. */
+  link: string;
+  /** Where it is, for places; "" otherwise. */
+  mapLink: string;
 }
 
 export interface PlanVote {
