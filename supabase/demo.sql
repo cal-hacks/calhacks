@@ -8,6 +8,13 @@
 -- land after it; Alex (Boston) knows nobody yet. They accept friend requests
 -- at once and the agent service gives them a voice (director.py).
 
+-- The cast share everything with their friends.
+create or replace function app.share_all(p_owner_id bigint, p_friend_id bigint) returns void language sql security definer set search_path = '' as $$
+  insert into public.sharing (owner_id, friend_id, shares)
+    values (p_owner_id, p_friend_id, array['checkins', 'goals', 'availability', 'places', 'fitness', 'screen_time'])
+    on conflict do nothing;
+$$;
+
 create or replace function app.greet(p_cast_id bigint, p_other_id bigint) returns void language plpgsql security definer set search_path = '' as $$
 declare line text;
 begin
@@ -20,6 +27,7 @@ begin
     when 'alexr' then 'hey! glad you found me 🧗 always down for a climbing buddy'
   end into line from public.friend where id = p_cast_id and is_cast;
   if line is not null then
+    perform app.share_all(p_cast_id, p_other_id);
     insert into public.feed_item (group_id, friend_id, kind, text, created_by)
       values (app.direct_chat(p_cast_id, p_other_id), p_cast_id, 'message', line, 'friend');
   end if;
@@ -67,6 +75,9 @@ begin
     where c.friend_id = v.who and c.source = v.source;
   update public.friend_settings set roast_ok = true where friend_id = sam;
   update public.friend_settings set check_on_me = true, trusted_friend_ids = array[sam] where friend_id = maya;
+  -- Maya's birthday is always a few days off.
+  insert into public.reminder_settings (friend_id, birth_month, birth_day)
+    select maya, extract(month from t.d), extract(day from t.d) from (select app.local_day(maya, now()) + 4 as d) t;
 
   -- The group are all friends with each other, each pair with a 1:1 chat.
   insert into public.friend_group (name) values ('Class of ’25 🎓') returning id into chat;
@@ -74,6 +85,7 @@ begin
     insert into public.membership (group_id, friend_id) values (chat, a);
     foreach b in array array[riley, priya, maya, sam, jordan] loop
       if a < b then perform app.befriend(a, b); end if;
+      if a <> b then perform app.share_all(a, b); end if;
     end loop;
   end loop;
 

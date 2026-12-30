@@ -2,9 +2,8 @@ import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { DB } from "./types";
 
-// What's only on this device: goal history, per-friend sharing choices and
-// device permissions, plus a copy of the people and friendships on the server
-// (live.ts). Screens read it through useDB() and write through api.ts.
+// What's only on this device: goal history and device permissions, plus a copy
+// of the people and friendships on the server (live.ts). Screens read it through useDB() and write through api.ts.
 
 const STORAGE_KEY = "orbit.db";
 // Bumped when the shape changes; older data is dropped.
@@ -14,7 +13,6 @@ const emptyDB = (): DB => ({
   users: [],
   permissions: [],
   connections: [],
-  sharing: [],
   goals: [],
   logs: [],
   session: { userId: null },

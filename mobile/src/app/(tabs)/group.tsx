@@ -13,6 +13,7 @@ import {
   liveFriends,
   openChat,
   sendMessage,
+  takeDraft,
   toggleReaction,
   useLive,
   votePlan,
@@ -20,6 +21,7 @@ import {
 } from "../../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../../lib/rows";
 import { Button, Card, Chip, Chips, ErrorText, Input, Txt } from "../../components/ui";
+import { Reminders } from "../../components/Reminders";
 import { radius, useColors } from "../../components/theme";
 
 const REACTIONS = ["❤️", "🎉", "😂", "👏"];
@@ -93,6 +95,7 @@ function ChatList({ live }: { live: LiveState }) {
         <Button small variant="secondary" title="📤 Share data" onPress={() => router.push("/share")} />
       </View>
       {making && <NewGroup friends={friends} onDone={() => setMaking(false)} />}
+      <Reminders />
       {chats.length === 0 && (
         <Card style={{ alignItems: "center", paddingVertical: 24 }}>
           <Txt muted center>You can chat with your friends here. Add someone and a chat with them opens once they accept.</Txt>
@@ -198,6 +201,12 @@ function ChatScreen({ live, group }: { live: LiveState; group: FriendGroup }) {
     const t = setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 50);
     return () => clearTimeout(t);
   }, [live.feed.length]);
+  useEffect(() => {
+    if (!live.draft) return;
+    setText(live.draft);
+    setAsCheckin(false);
+    takeDraft();
+  }, [live.draft]);
 
   const friendById = new Map(live.friends.map((f) => [f.id, f]));
   const members = chatMembers(live, group.id);

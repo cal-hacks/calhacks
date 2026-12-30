@@ -8,6 +8,7 @@ import { TIMEZONES } from "../../lib/meta";
 import type { User } from "../../lib/types";
 import { Avatar, Button, Card, Chip, ErrorText, Eyebrow, H2, Input, Row, Screen, ToggleList, ToggleRow, Txt } from "../../components/ui";
 import { PermissionCards } from "../../components/PermissionCards";
+import { ReminderSettings } from "../../components/ReminderSettings";
 
 
 export default function SettingsScreen() {
@@ -22,6 +23,11 @@ export default function SettingsScreen() {
       </View>
       <PermissionCards />
       <Button variant="secondary" title="📤 What your agent shares with the group" onPress={() => router.push("/share")} />
+      <View style={{ gap: 4 }}>
+        <H2>Birthdays & holidays</H2>
+        <Txt small muted>A nudge when there's a good reason to get together.</Txt>
+      </View>
+      <ReminderSettings />
       <AccountSection me={me} />
     </Screen>
   );

@@ -44,7 +44,7 @@ describe('privacy', () => {
     const open = await all("select proname from pg_proc where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute')");
     const names = open.map(f => f.proname);
     for (const only of ['confirm_plan', 'propose_plan', 'post_feed_item', 'add_stat', 'add_photo', 'set_free_blocks', 'post_nudge', 'put_secret',
-      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'reset_demo', 'seed_demo']) {
+      'log_agent_event', 'cast_send_message', 'cast_react', 'agent_pulse', 'post_goal_win', 'claim_pushes', 'finish_pushes', 'keep_vapid_key', 'shared_in_chat', 'post_recaps', 'reset_demo', 'seed_demo']) {
       expect(names).not.toContain(only);
     }
     const writable = await all(`select tablename from pg_tables where schemaname = 'public'
@@ -55,7 +55,7 @@ describe('privacy', () => {
   });
 
   test('data only the agent service needs is hidden from everyone else', async () => {
-    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret']) {
+    for (const t of ['stat', 'photo', 'photo_location', 'free_block', 'checkin', 'ingest_token', 'secret', 'held_post', 'reminder_hidden']) {
       await expect(seen(maya, t), t).rejects.toThrow(/permission denied/);
     }
   });
@@ -277,6 +277,148 @@ describe('goal wins', () => {
   });
 });
 
+describe('sharing per friend', () => {
+  const EVERYTHING = ['checkins', 'goals', 'availability', 'places', 'fitness', 'screen_time'];
+  const share = (p: Person, friends: Person[], frequency: string, shares = EVERYTHING) =>
+    call(p.who, 'set_sharing', { friend_ids: friends.map(f => f.id), frequency, shares });
+  const post = (chat: number, category: string | null, kind = 'highlight', about = maya) =>
+    call(agent, 'post_feed_item', { group_id: chat, friend_id: about.id, kind, text: `${kind} ${category}`, local_date: today(), category });
+  const agentPosts = async (p: Person) => (await seen(p, 'feed_item')).filter(f => f.created_by === 'agent' && f.friend_id === maya.id);
+  const winGoal = async (description = 'Swim') => {
+    const id = await call(maya.who, 'set_goal', { description, target: 2 });
+    await all("update goal set created_at = now() - interval '1 day' where id = $1 returning id", [id]);
+    await call(maya.who, 'update_goal_progress', { goal_id: id, progress: 2 });
+    return id as number;
+  };
+  // Sunday evening after next, wherever anyone lives.
+  const nextWeek = () => new Date(Date.now() + 8 * 86_400_000).toISOString();
+
+  test('a hidden goal never reaches that friend, but others get it in their 1:1s', async () => {
+    const id = await winGoal();
+    await call(maya.who, 'set_goal_sharing', { goal_id: id, friend_id: sam.id, share: false });
+    await call(agent, 'post_goal_win', { goal_id: id, text: 'Maya swam 🎯' });
+    expect(await agentPosts(sam)).toEqual([]);
+    expect((await agentPosts(jordan)).map(f => f.group_id)).toEqual([await dm(maya.id, jordan.id)]);
+    // Another goal is still shared with everyone.
+    await call(agent, 'post_goal_win', { goal_id: await winGoal('Read'), text: 'Maya read 📚' });
+    expect((await agentPosts(sam)).map(f => f.text)).toEqual(['Maya read 📚', 'Maya read 📚']);
+  });
+
+  test('turning goals off, or pausing, hides them all', async () => {
+    await share(maya, [sam], 'now', ['checkins']);
+    await share(maya, [jordan], 'paused');
+    await call(agent, 'post_goal_win', { goal_id: await winGoal(), text: 'x' });
+    expect(await agentPosts(sam)).toEqual([]);
+    expect(await agentPosts(jordan)).toEqual([]);
+    expect(await agentPosts(riley)).toHaveLength(1);
+  });
+
+  test('every kind of post is checked, and must say what it shares', async () => {
+    await share(maya, [sam], 'now', []);
+    const chat = await dm(maya.id, sam.id);
+    await all('update friend_settings set roast_ok = true where friend_id = $1 returning 1', [maya.id]);
+    for (const c of ['checkins', 'fitness', 'screen_time']) await expect(post(chat, c), c).rejects.toThrow(/not shared with everyone/);
+    for (const kind of ['goal_hit', 'obscure_place', 'roast']) await expect(post(chat, 'checkins', kind), kind).rejects.toThrow(/not shared with everyone/);
+    await expect(post(chat, null)).rejects.toThrow(/say what/);
+    await share(maya, [sam], 'now', ['fitness']);
+    await expect(post(chat, 'checkins')).rejects.toThrow(/not shared/);
+    expect(await post(chat, 'fitness')).toBe(true);
+  });
+
+  test('new friends hear check-ins and goals, nothing more sensitive', async () => {
+    const nina = await signUp('nina');
+    const omar = await signUp('omar');
+    await befriend(nina, omar);
+    const chat = await dm(nina.id, omar.id);
+    for (const c of ['fitness', 'screen_time', 'places']) await expect(post(chat, c, 'highlight', nina), c).rejects.toThrow(/not shared/);
+    expect(await post(chat, 'checkins', 'highlight', nina)).toBe(true);
+    // The same goes for someone in a group who isn't a friend.
+    await befriend(maya, nina);
+    const trio = await call(nina.who, 'create_group', { name: 'Trio', friend_ids: [omar.id, maya.id] });
+    await expect(post(trio, 'fitness')).rejects.toThrow(/not shared/);
+    expect(await post(trio, 'checkins')).toBe(true);
+  });
+
+  test('plans only use what everyone in that chat may know', async () => {
+    const id = await call(maya.who, 'set_goal', { description: 'Surprise party', target: 1 });
+    const other = (await all('select id from goal where friend_id = $1 and id <> $2', [maya.id, id])).map(g => g.id);
+    const shared = (chat: number) => call(agent, 'shared_in_chat', { group_id: chat, friend_id: maya.id });
+    await share(maya, [sam], 'weekly', ['goals', 'checkins']);
+    await call(maya.who, 'set_goal_sharing', { goal_id: id, friend_id: sam.id, share: false });
+    expect(await shared(group)).toEqual({ checkins: true, availability: false, goal_ids: other });
+    expect(await shared(await dm(maya.id, jordan.id))).toEqual({ checkins: true, availability: true, goal_ids: [...other, id] });
+    await share(maya, [sam], 'paused');
+    expect(await shared(group)).toEqual({ checkins: false, availability: false, goal_ids: [] });
+  });
+
+  test('weekly friends get one recap, after Sunday evening', async () => {
+    await share(maya, [sam], 'weekly');
+    const chat = await dm(maya.id, sam.id);
+    expect(await post(chat, 'checkins')).toBe(false);
+    expect(await post(chat, 'fitness')).toBe(false); // the daily limit is for posts, not recaps
+    const goal = await winGoal();
+    await call(agent, 'post_goal_win', { goal_id: goal, text: 'Maya swam 🎯' });
+    expect(await agentPosts(sam)).toEqual([]);
+    expect(await agentPosts(jordan)).toHaveLength(1); // her own 1:1 isn't slowed down
+    await all("update held_post set created_at = now() - interval '1 minute' returning id");
+    expect(await call(agent, 'post_recaps', { now: nextWeek() })).toBe(2); // the 1:1 and the group
+    const [recap] = (await agentPosts(sam)).filter(f => f.group_id === chat);
+    expect(recap).toMatchObject({ kind: 'highlight', text: 'Maya’s week:\n• highlight checkins\n• highlight fitness\n• Maya swam 🎯' });
+    expect(await call(agent, 'post_recaps', { now: nextWeek() })).toBe(0);
+  });
+
+  test('something hidden before the recap is left out of it', async () => {
+    await share(maya, [sam], 'weekly');
+    const chat = await dm(maya.id, sam.id);
+    const goal = await winGoal();
+    await call(agent, 'post_goal_win', { goal_id: goal, text: 'secret' });
+    await post(chat, 'checkins');
+    await call(maya.who, 'set_goal_sharing', { goal_id: goal, friend_id: sam.id, share: false });
+    await call(agent, 'post_recaps', { now: nextWeek() });
+    expect((await agentPosts(sam)).map(f => f.text)).toEqual(['Maya’s week:\n• highlight checkins']);
+    expect(await all('select 1 from held_post')).toEqual([]);
+  });
+
+  test('recaps are due from Sunday 6 PM where the friend lives', async () => {
+    const last = async (now: string) => (await all('select app.last_recap($1, $2) as at', [maya.id, now]))[0].at.toISOString(); // Austin, UTC-6
+    expect(await last('2027-01-03T23:59:00Z')).toBe('2026-12-28T00:00:00.000Z');
+    expect(await last('2027-01-04T00:00:00Z')).toBe('2027-01-04T00:00:00.000Z');
+    expect(await last('2027-01-08T12:00:00Z')).toBe('2027-01-04T00:00:00.000Z');
+    await all("update friend set timezone = '' where id = $1 returning id", [maya.id]);
+    expect(await last('2027-01-08T12:00:00Z')).toBe('2027-01-03T18:00:00.000Z');
+  });
+
+  test('rules are secret, and only for your own friends and goals', async () => {
+    await db.exec('truncate realtime.messages');
+    await share(maya, [sam], 'paused', []);
+    expect((await all('select distinct topic from realtime.messages')).map(m => m.topic)).toEqual([`friend:${maya.id}`]);
+    const goal = (await seen(maya, 'goal'))[0].id;
+    await call(maya.who, 'set_goal_sharing', { goal_id: goal, friend_id: sam.id, share: false });
+    expect(await seen(maya, 'hidden_goal')).toEqual([{ goal_id: goal, friend_id: sam.id }]);
+    expect(await seen(sam, 'hidden_goal')).toEqual([]);
+    expect((await seen(sam, 'sharing')).filter(r => r.owner_id !== sam.id)).toEqual([]);
+    const nina = await signUp('nina');
+    await expect(share(maya, [nina], 'now')).rejects.toThrow(/not your friend/);
+    await expect(share(maya, [sam], 'hourly')).rejects.toThrow(/frequency/);
+    await expect(share(maya, [sam], 'now', ['diary'])).rejects.toThrow(/unknown thing/);
+    await expect(call(sam.who, 'set_goal_sharing', { goal_id: goal, friend_id: jordan.id, share: false })).rejects.toThrow(/no such goal/);
+    await expect(call(sam.who, 'rename_goal', { goal_id: goal, description: 'x' })).rejects.toThrow(/no such goal/);
+  });
+
+  test('renaming a goal or unfriending someone never shows them more', async () => {
+    const goal = await winGoal();
+    await call(maya.who, 'set_goal_sharing', { goal_id: goal, friend_id: sam.id, share: false });
+    await call(maya.who, 'rename_goal', { goal_id: goal, description: 'Swim more' });
+    await share(maya, [jordan], 'paused');
+    await call(maya.who, 'remove_friend', { friend_id: jordan.id });
+    await call(maya.who, 'remove_friend', { friend_id: sam.id });
+    await call(agent, 'post_goal_win', { goal_id: goal, text: 'x' });
+    expect(await agentPosts(sam)).toEqual([]); // still in the group with her
+    expect(await agentPosts(jordan)).toEqual([]);
+    await expect(post(group, 'checkins')).rejects.toThrow(/not shared/);
+  });
+});
+
 describe('chats', () => {
   test('messages and reactions', async () => {
     await call(maya.who, 'send_message', { group_id: group, text: '  we should catch up ' });
@@ -294,7 +436,7 @@ describe('chats', () => {
 
   test('one agent highlight per friend per chat per local day; goal wins always get through', async () => {
     const post = (kind: string, local_date: string, chat = group) =>
-      call(agent, 'post_feed_item', { group_id: chat, friend_id: jordan.id, kind, text: 'nice', local_date });
+      call(agent, 'post_feed_item', { group_id: chat, friend_id: jordan.id, kind, text: 'nice', local_date, category: 'checkins' });
     await post('highlight', today());
     await expect(post('highlight', today())).rejects.toThrow(/already posted/);
     await post('goal_hit', today());
@@ -483,4 +625,322 @@ describe('deleting an account', () => {
   });
 
   test('so does deleting their sign-in from the dashboard', () => leavesNoTrace(nina => all('delete from auth.users where id = $1', [nina.who.uid])));
+});
+
+describe('notifications', () => {
+  const key = 'B' + 'a'.repeat(86);
+  const allowPush = (p: Person) => call(p.who, 'save_push_device',
+    { endpoint: `https://web.push.apple.com/${p.id}`, p256dh: key, auth: 'b'.repeat(22) });
+  const settings = { messages: true, plans: true, wins: true, requests: true, quiet: false, quiet_from: 22, quiet_to: 8 };
+  type Push = { ids: number[]; title: string; body: string; url: string; tag: string; devices: { endpoint: string }[] };
+  /** What's due, as if `wait` had passed since it was queued. */
+  const claim = async (wait = '1 minute') => {
+    await db.query(`update app.push set created_at = created_at - $1::interval, send_after = send_after - $1::interval, leased_until = null where sent_at is null`, [wait]);
+    return (await call(agent, 'claim_pushes')) as Push[];
+  };
+  const to = (pushes: Push[], p: Person) => pushes.filter(x => x.devices.some(d => d.endpoint.endsWith(`/${p.id}`)));
+  const finish = (pushes: Push[]) => call(agent, 'finish_pushes', { sent: pushes.flatMap(p => p.ids), gone: [] });
+  const propose = async (startsAt?: string) => {
+    const plan = (await call(agent, 'propose_plan', { group_id: group, title: 'Secret dinner', options: [{ label: 'Tacos', startsAt }, { label: 'Ramen' }] })) as number;
+    const [option] = await all('select id from plan_option where plan_id = $1 order by id', [plan]);
+    return { plan, option: option.id as number };
+  };
+  const everyone = () => [riley, maya, sam, jordan];
+
+  beforeEach(async () => {
+    await db.exec('truncate app.push, app.push_device, app.push_settings, app.push_chat');
+    for (const p of everyone()) {
+      await allowPush(p);
+      await call(p.who, 'set_notifications', settings);
+    }
+  });
+
+  test('a message reaches everyone else in the chat, without quoting it', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'my secret' });
+    const pushes = await claim();
+    expect(to(pushes, maya)).toEqual([]);
+    expect(to(pushes, sam)).toMatchObject([{ body: 'New message from Maya', url: `/group?chat=${group}` }]);
+    expect(JSON.stringify(pushes)).not.toContain('my secret');
+  });
+
+  test('a busy chat is one notification, then quiet for a few minutes', async () => {
+    for (const text of ['one', 'two']) await call(maya.who, 'send_message', { group_id: group, text });
+    await call(jordan.who, 'send_message', { group_id: group, text: 'three' });
+    const first = await claim();
+    expect(to(first, sam)).toMatchObject([{ body: '3 new messages' }]);
+    await finish(first);
+    await call(maya.who, 'send_message', { group_id: group, text: 'four' });
+    expect(to(await claim(), sam)).toEqual([]);
+    await db.query("update app.push set sent_at = sent_at - interval '6 minutes' where sent_at is not null");
+    expect(to(await claim(), sam)).toMatchObject([{ body: 'New message from Maya' }]);
+  });
+
+  test('someone reading the chat isn’t told about it', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'hi' });
+    await db.query("update app.push set created_at = created_at - interval '1 second'");
+    await call(sam.who, 'saw_chat', { group_id: group });
+    // Not claim(): moving created_at back is what's being tested.
+    await db.query("update app.push set send_after = now()");
+    const pushes = (await call(agent, 'claim_pushes')) as Push[];
+    expect(to(pushes, sam)).toEqual([]);
+    expect(to(pushes, jordan)).toHaveLength(1);
+  });
+
+  test('turning off a type, muting a chat, leaving, or having no device means silence', async () => {
+    await call(riley.who, 'set_notifications', { ...settings, messages: false });
+    await call(sam.who, 'mute_chat', { group_id: group, muted: true });
+    await call(jordan.who, 'remove_push_device', { endpoint: `https://web.push.apple.com/${jordan.id}` });
+    await call(maya.who, 'send_message', { group_id: group, text: 'hi' });
+    expect(await claim()).toEqual([]);
+    await call(sam.who, 'mute_chat', { group_id: group, muted: false });
+    await call(maya.who, 'send_message', { group_id: group, text: 'hi' });
+    await call(sam.who, 'leave_group', { group_id: group });
+    expect(await claim()).toEqual([]);
+  });
+
+  test('quiet hours hold notifications until morning', async () => {
+    const hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone: 'America/Los_Angeles' }).format());
+    await db.query("update friend set timezone = 'America/Los_Angeles' where id = $1", [sam.id]);
+    await call(sam.who, 'set_notifications', { ...settings, quiet: true, quiet_from: hour, quiet_to: (hour + 2) % 24 });
+    await call(maya.who, 'send_message', { group_id: group, text: 'late' });
+    expect(to(await claim(), sam)).toEqual([]);
+    await call(sam.who, 'set_notifications', { ...settings, quiet: true, quiet_from: (hour + 2) % 24, quiet_to: (hour + 4) % 24 });
+    expect(to(await claim(), sam)).toHaveLength(1);
+  });
+
+  test('a plan: new, your vote decides, locked in, tomorrow', async () => {
+    const { plan, option } = await propose(new Date(Date.now() + 5 * 86400e3).toISOString());
+    const fresh = await claim();
+    for (const p of everyone()) expect(to(fresh, p), 'new').toMatchObject([{ tag: `plan-${plan}`, url: `/group?chat=${group}` }]);
+    expect(JSON.stringify(fresh)).not.toMatch(/Secret dinner|Tacos/);
+    await finish(fresh);
+
+    await call(maya.who, 'vote_plan', { plan_id: plan, option_id: option });
+    expect(await claim(), 'one of four votes decides nothing').toEqual([]);
+    await call(sam.who, 'vote_plan', { plan_id: plan, option_id: option });
+    const deciding = await claim();
+    expect(to(deciding, riley)).toMatchObject([{ body: 'Your vote could lock in the plan.' }]);
+    expect(to(deciding, jordan)).toHaveLength(1);
+    expect([...to(deciding, maya), ...to(deciding, sam)]).toEqual([]);
+    await finish(deciding);
+
+    await call(riley.who, 'vote_plan', { plan_id: plan, option_id: option });
+    const locked = await claim();
+    for (const p of [maya, sam, jordan]) expect(to(locked, p)).toMatchObject([{ body: expect.stringContaining('It’s a plan!') }]);
+    expect(to(locked, riley), 'cast the deciding vote').toEqual([]);
+    await finish(locked);
+
+    expect(await claim('2 days'), 'too early').toEqual([]);
+    const [{ hour }] = await all(`select distinct extract(hour from (send_after + interval '2 days 4 minutes') at time zone f.timezone)::int as hour
+      from app.push p join friend f on f.id = p.friend_id where p.type = 'plan_tomorrow' and f.id = $1`, [maya.id]);
+    expect(hour).toBe(18);
+    await db.query("update app.push set send_after = now() where sent_at is null");
+    const reminders = await claim('0');
+    for (const p of everyone()) expect(to(reminders, p)).toMatchObject([{ body: 'Your plan is tomorrow. Tap for the details.' }]);
+  }, 20_000);
+
+  test('plans that no longer need you are dropped', async () => {
+    const a = await propose();
+    await call(maya.who, 'vote_plan', { plan_id: a.plan, option_id: a.option });
+    expect(to(await claim(), maya)).toEqual([]);
+    await call(maya.who, 'cancel_plan', { plan_id: a.plan });
+    expect(await claim()).toEqual([]);
+  });
+
+  test('a win shared to several chats is told once, and never to its owner', async () => {
+    const goal = await call(maya.who, 'set_goal', { description: 'Run 20 miles', target: 20 });
+    await db.query("update goal set created_at = now() - interval '1 hour' where id = $1", [goal]);
+    await call(maya.who, 'update_goal_progress', { goal_id: goal, progress: 20 });
+    expect(await call(agent, 'post_goal_win', { goal_id: goal, text: 'Maya ran 20 miles' })).toBeGreaterThan(1);
+    const pushes = await claim();
+    expect(to(pushes, riley)).toMatchObject([{ title: 'Maya shared a win' }]);
+    expect(to(pushes, maya)).toEqual([]);
+    expect(JSON.stringify(pushes)).not.toContain('20 miles');
+  });
+
+  test('a win hidden from someone, or held for a recap, doesn’t notify them', async () => {
+    const goal = await call(maya.who, 'set_goal', { description: 'Run 30 miles', target: 30 });
+    await db.query("update goal set created_at = now() - interval '1 hour' where id = $1", [goal]);
+    await call(maya.who, 'set_goal_sharing', { goal_id: goal, friend_id: sam.id, share: false });
+    await call(maya.who, 'set_sharing', { friend_ids: [jordan.id], frequency: 'weekly', shares: ['goals'] });
+    await call(maya.who, 'update_goal_progress', { goal_id: goal, progress: 30 });
+    await call(agent, 'post_goal_win', { goal_id: goal, text: 'Maya ran 30 miles' });
+    const pushes = await claim();
+    expect(to(pushes, riley)).toMatchObject([{ title: 'Maya shared a win' }]);
+    expect([...to(pushes, sam), ...to(pushes, jordan)]).toEqual([]);
+    await finish(pushes);
+    await call(agent, 'post_recaps', { now: new Date(Date.now() + 8 * 86400e3).toISOString() });
+    const recap = await claim();
+    expect(to(recap, jordan)).toMatchObject([{ title: 'Maya shared a win' }]);
+    expect(to(recap, sam)).toEqual([]);
+  });
+
+  test('a friend request, unless it was already answered', async () => {
+    const nina = await signUp('nina');
+    const omar = await signUp('omar');
+    await allowPush(nina);
+    await call(nina.who, 'set_notifications', settings);
+    await call(omar.who, 'send_friend_request', { to_id: nina.id });
+    const pushes = await claim();
+    expect(to(pushes, nina)).toMatchObject([{ title: 'omar wants to be friends', url: '/friends' }]);
+    await call(nina.who, 'accept_friend_request', { from_id: omar.id });
+    expect(await claim()).toEqual([]);
+  });
+
+  test('something being sent isn’t claimed twice, but is retried if nothing is heard back', async () => {
+    await call(maya.who, 'send_message', { group_id: group, text: 'hi' });
+    await db.query('update app.push set send_after = now()');
+    expect(await call(agent, 'claim_pushes')).toHaveLength(3);
+    expect(await call(agent, 'claim_pushes')).toEqual([]);
+    await db.query("update app.push set leased_until = now() - interval '1 second'");
+    expect(await call(agent, 'claim_pushes')).toHaveLength(3);
+  });
+
+  test('devices: only real push services, one owner at a time, forgotten when gone', async () => {
+    const device = { p256dh: key, auth: 'b'.repeat(22) };
+    for (const endpoint of ['http://web.push.apple.com/x', 'https://evil.com/x', 'https://evil.com/.push.apple.com/', 'https://a@evil.com#.push.apple.com/', 'https://fcm.googleapis.com:99/x', 'https://fcm.googleapis.com.evil.com/']) {
+      await expect(call(sam.who, 'save_push_device', { endpoint, ...device }), endpoint).rejects.toThrow(/supported/);
+    }
+    const mayas = `https://web.push.apple.com/${maya.id}`;
+    await call(sam.who, 'remove_push_device', { endpoint: mayas });
+    expect(await all('select 1 from app.push_device where endpoint = $1', [mayas]), 'not Sam’s to remove').toHaveLength(1);
+    await call(sam.who, 'save_push_device', { endpoint: mayas, ...device });
+    expect(await all('select friend_id from app.push_device where endpoint = $1', [mayas])).toEqual([{ friend_id: sam.id }]);
+    await call(agent, 'finish_pushes', { sent: [], gone: [mayas] });
+    expect(await all('select 1 from app.push_device where endpoint = $1', [mayas])).toEqual([]);
+  });
+
+  test('settings start on, with quiet nights, and people can’t read the queue', async () => {
+    const nina = await signUp('nina');
+    expect(await call(nina.who, 'notifications')).toEqual({ messages: true, plans: true, wins: true, requests: true, quiet: true, quiet_from: 22, quiet_to: 8, muted: [] });
+    for (const t of ['push', 'push_device', 'push_settings', 'push_chat']) {
+      await expect(as(sam.who, `select * from app.${t}`), t).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  test('the first signing key is kept', async () => {
+    expect(await call(agent, 'keep_vapid_key', { value: 'a' })).toBe('a');
+    expect(await call(agent, 'keep_vapid_key', { value: 'b' })).toBe('a');
+    await db.query("delete from secret where key = 'vapid_key'");
+  });
+});
+
+describe('birthday and holiday reminders', () => {
+  /** A date `days` from today where Maya and Sam's friends live. */
+  const inDays = async (days: number, who: Person) =>
+    (await all(`select d::text as day, extract(month from d)::int as month, extract(day from d)::int as dom
+      from (select app.local_day($1, now()) + $2::int as d) t`, [who.id, days]))[0];
+  const birthday = async (p: Person, days: number, seenBy: Person) => {
+    const d = await inDays(days, seenBy);
+    await call(p.who, 'set_birthday', { month: d.month, day: d.dom });
+    return d.day as string;
+  };
+  const reminders = (p: Person) => as(p.who, 'select *, day::text as day from my_reminders()');
+  const keys = async (p: Person) => (await reminders(p)).map(r => r.key);
+
+  beforeEach(() => db.exec('delete from reminder_settings; delete from reminder_hidden'));
+
+  test('friends get a heads-up from a week before, and again on the day', async () => {
+    const day = await birthday(maya, 7, sam);
+    expect(await reminders(sam)).toMatchObject([
+      { key: `birthday:${maya.id}:${day}:soon`, kind: 'birthday', day, days_away: 7, friend_id: maya.id, name: 'Maya Chen' }]);
+    await birthday(maya, 8, sam);
+    expect(await reminders(sam)).toEqual([]);
+    const today = await birthday(maya, 0, sam);
+    expect(await keys(sam)).toEqual([`birthday:${maya.id}:${today}:today`]);
+    await birthday(maya, -1, sam);
+    expect(await reminders(sam)).toEqual([]);
+  });
+
+  test('only friends hear about it, and nobody can look a birthday up', async () => {
+    await birthday(maya, 3, sam);
+    const nina = await signUp('nina');
+    await call(nina.who, 'send_friend_request', { to_id: maya.id }); // asking isn't enough
+    expect(await reminders(nina)).toEqual([]);
+    expect(await reminders(maya)).toEqual([]); // no reminder of your own
+    await call(maya.who, 'accept_friend_request', { from_id: nina.id });
+    expect(await reminders(nina)).toHaveLength(1);
+    await call(nina.who, 'remove_friend', { friend_id: maya.id });
+    expect(await reminders(nina)).toEqual([]);
+    expect(await seen(sam, 'reminder_settings')).toEqual([]);
+    expect(await seen(maya, 'reminder_settings')).toHaveLength(1);
+    expect(await as(await newLogin(), 'select * from my_reminders()')).toEqual([]);
+  });
+
+  test('removing it, or turning birthdays off, stops the reminders', async () => {
+    await birthday(maya, 3, sam);
+    await call(sam.who, 'set_reminders', { birthdays: false, holidays: [] });
+    expect(await reminders(sam)).toEqual([]);
+    expect(await reminders(jordan)).toHaveLength(1);
+    await call(maya.who, 'set_birthday', { month: null, day: null });
+    expect(await reminders(jordan)).toEqual([]);
+  });
+
+  test('changing settings keeps your birthday, and the other way round', async () => {
+    await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['diwali'] });
+    await call(maya.who, 'set_birthday', { month: 2, day: 29 });
+    await call(maya.who, 'set_reminders', { birthdays: false, holidays: ['holi', 'nonsense', 'diwali', 'holi'] });
+    expect(await seen(maya, 'reminder_settings')).toEqual([
+      { friend_id: maya.id, birth_month: 2, birth_day: 29, birthdays: false, holidays: ['holi', 'diwali'] }]);
+  });
+
+  test('refuses days that don’t exist', async () => {
+    for (const [month, day] of [[2, 30], [13, 1], [4, 31], [0, 1]]) {
+      await expect(call(maya.who, 'set_birthday', { month, day })).rejects.toThrow(/isn’t in the calendar/);
+    }
+    await expect(call(maya.who, 'set_birthday', { month: 5, day: null })).rejects.toThrow(/both/);
+  });
+
+  test('birthdays roll over the new year, and Feb 29 falls on the 28th in other years', async () => {
+    const next = async (m: number, d: number, today: string) =>
+      (await all('select app.next_birthday($1, $2, $3)::text as d', [m, d, today]))[0].d;
+    expect(await next(1, 2, '2026-12-29')).toBe('2027-01-02');
+    expect(await next(12, 29, '2026-12-29')).toBe('2026-12-29');
+    expect(await next(2, 29, '2027-02-01')).toBe('2027-02-28');
+    expect(await next(2, 29, '2028-02-01')).toBe('2028-02-29');
+    expect(await next(12, 31, '2027-01-01')).toBe('2027-12-31');
+  });
+
+  test('holidays are only the ones you picked, and only you know', async () => {
+    const soon = (await inDays(2, sam)).day;
+    await db.query("insert into holiday_date values ('diwali', $1), ('easter', $1) on conflict do nothing", [soon]);
+    expect(await reminders(sam)).toEqual([]);
+    await call(sam.who, 'set_reminders', { birthdays: true, holidays: ['diwali'] });
+    expect(await reminders(sam)).toMatchObject([{ kind: 'holiday', name: 'Diwali', day: soon, approximate: true }]);
+    expect(await reminders(maya)).toEqual([]);
+    expect(await seen(maya, 'reminder_settings')).toEqual([]);
+    await db.query('delete from holiday_date where day = $1', [soon]);
+  });
+
+  test('putting one away hides just that one, for just you', async () => {
+    await birthday(maya, 3, sam);
+    const [key] = await keys(sam);
+    await call(sam.who, 'hide_reminder', { key });
+    await call(sam.who, 'hide_reminder', { key: 'made up' });
+    expect(await reminders(sam)).toEqual([]);
+    expect(await reminders(jordan)).toHaveLength(1);
+    expect(await all('select key from reminder_hidden')).toEqual([{ key }]);
+    await birthday(maya, 0, sam);
+    expect(await reminders(sam)).toHaveLength(1);
+  });
+
+  test('friends’ apps hear about a new birthday, but not about your holidays', async () => {
+    const heard = async (action: () => Promise<unknown>) => {
+      await db.exec('truncate realtime.messages');
+      await action();
+      return (await all("select distinct topic from realtime.messages where payload ->> 'what' = 'reminders'")).map(m => m.topic);
+    };
+    expect(await heard(() => call(maya.who, 'set_reminders', { birthdays: true, holidays: ['holi'] }))).toEqual([`friend:${maya.id}`]);
+    const topics = await heard(() => call(maya.who, 'set_birthday', { month: 5, day: 1 }));
+    expect(topics).toContain(`friend:${sam.id}`);
+    expect(topics).toContain(`friend:${maya.id}`);
+  });
+
+  test('every holiday has a date in each of the next years, and Thanksgiving is a fourth Thursday', async () => {
+    const gaps = await all(`select h.key, y from holiday h cross join generate_series(2027, 2029) y
+      where (select count(*) from holiday_date d where d.holiday_key = h.key and extract(year from d.day) = y) <> 1`);
+    expect(gaps).toEqual([]);
+    const days = await all("select day::text from holiday_date where holiday_key = 'thanksgiving' order by 1 limit 4");
+    expect(days.map(d => d.day)).toEqual(['2026-11-26', '2027-11-25', '2028-11-23', '2029-11-22']);
+  });
 });

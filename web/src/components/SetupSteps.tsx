@@ -7,15 +7,17 @@ import { agentPost } from "../lib/agentApi";
 import { connectCalendar } from "../lib/integrations";
 import { connectAs, setConsent, useLive } from "../lib/live";
 import { PermissionCards } from "./PermissionCards";
+import { ReminderSettings } from "./ReminderSettings";
 
 // Guided first-run setup: one source per step, each with its real sign-in or
 // browser prompt. Connecting a source also turns on sharing for it, since the
 // agent service refuses data for a source that's off.
 
-type StepKey = "home" | "calendar" | "photos" | "canvas" | "more";
+type StepKey = "home" | "dates" | "calendar" | "photos" | "canvas" | "more";
 
 const STEPS: { key: StepKey; icon: string; title: string }[] = [
   { key: "home", icon: "🏠", title: "Your city" },
+  { key: "dates", icon: "🎂", title: "Birthday & holidays" },
   { key: "calendar", icon: "📅", title: "Google Calendar" },
   { key: "photos", icon: "📸", title: "Photos" },
   { key: "canvas", icon: "📚", title: "Canvas" },
@@ -82,6 +84,7 @@ export function SetupSteps({ onFinish }: { onFinish: () => void }) {
       <p className="small muted">Step {step + 1} of {STEPS.length}</p>
 
       {current.key === "home" && <HomeStep onDone={() => markDone("home")} />}
+      {current.key === "dates" && <ReminderSettings onChange={() => markDone("dates")} />}
       {current.key === "calendar" && <CalendarStep onDone={() => markDone("calendar")} />}
       {current.key === "photos" && <PhotosStep onDone={() => markDone("photos")} />}
       {current.key === "canvas" && <CanvasStep onDone={() => markDone("canvas")} />}

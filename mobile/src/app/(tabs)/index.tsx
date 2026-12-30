@@ -9,6 +9,7 @@ import { WINDOW, daysAgo, formatAmount, hitRate, streak, studyHoursBetween, stud
 import { PERIOD_NOUN, addDays, fromISODate, periodEnd, periodStart, shiftPeriod } from "../../lib/dates";
 import type { Goal, GoalLog } from "../../lib/types";
 import { BarChart, type Bar } from "../../components/BarChart";
+import { Reminders } from "../../components/Reminders";
 import { Button, Card, Eyebrow, H2, Row, Screen, Segmented, Txt } from "../../components/ui";
 import { useColors } from "../../components/theme";
 
@@ -39,6 +40,7 @@ export default function DashboardScreen() {
   if (goals.length === 0) {
     return (
       <Screen title={greeting(me.displayName)} subtitle={subtitle}>
+        <Reminders />
         <Card style={{ alignItems: "center", paddingVertical: 28 }}>
           <Txt muted center>Your dashboard fills in once you have goals. Set one, or load a few months of sample data to see how it works.</Txt>
           <Row>
@@ -92,6 +94,7 @@ export default function DashboardScreen() {
 
   return (
     <Screen title={greeting(me.displayName)} subtitle={subtitle}>
+      <Reminders />
       <Card>
         <Eyebrow>Study hours this month</Eyebrow>
         <Text style={{ color: c.text, fontSize: 56, fontWeight: "700", letterSpacing: -1 }}>

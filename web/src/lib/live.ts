@@ -9,6 +9,8 @@ import {
   type FriendGroup,
   type FriendSettings,
   type Friendship,
+  type HiddenGoal,
+  type Holiday,
   type LiveGoal,
   type Membership,
   type Person,
@@ -16,19 +18,23 @@ import {
   type PlanOption,
   type PlanVote,
   type Reaction,
+  type Reminder,
+  type ReminderSettings,
+  type SharingRule,
 } from "./rows";
 import type { Connection, Goal, GoalLog, Permissions, User } from "./types";
-import { mutate } from "./db";
+import { getDB, mutate } from "./db";
 import { currentProgress } from "./goals";
 import { celebrate } from "./celebrate";
+import { fromOldSharing, type SharingPrefs } from "./sharing";
 import { randomSalt, sha256 } from "./hash";
 import { onForeground, storage, supabase } from "./supabase";
 
 // The shared, live side of Waggle: who's signed up, friendships, chats (1:1
 // and groups), agent posts, plans and whatever each friend chose to share. It
-// lives in Supabase (supabase/migrations). Goal history and per-friend sharing
-// choices are still only on this device, in db.ts; the sync* functions push
-// the parts other people (and their agents) should see. Other people and
+// lives in Supabase (supabase/migrations). Goal history is still only on this
+// device, in db.ts; the sync* functions push the parts other people (and
+// their agents) should see. Other people and
 // friendships are mirrored into db.ts as users with a remoteId and
 // connections, so the Friends pages read them like everything else.
 //
@@ -62,6 +68,17 @@ export interface LiveState {
   goals: LiveGoal[];
   myConsent: Consent[];
   mySettings?: FriendSettings;
+  /** What I share with each friend I've chosen for. */
+  sharing: SharingRule[];
+  hiddenGoals: HiddenGoal[];
+  /** Birthdays and holidays in the next week. */
+  reminders: Reminder[];
+  /** Undefined until loaded. */
+  reminderSettings?: ReminderSettings;
+  /** The holidays there are to pick from. */
+  holidays: Holiday[];
+  /** Text to start the open chat's message box with. */
+  draft?: string;
 }
 
 const EMPTY: LiveState = {
@@ -78,6 +95,10 @@ const EMPTY: LiveState = {
   votes: [],
   goals: [],
   myConsent: [],
+  sharing: [],
+  hiddenGoals: [],
+  reminders: [],
+  holidays: [],
 };
 
 let state: LiveState = EMPTY;
@@ -149,6 +170,8 @@ function merged(...lists: FeedItem[][]): FeedItem[] {
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
+const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [] };
+
 /** What can change, as the database names it (app.on_change), and how to read it again. */
 const PARTS = {
   async social() {
@@ -180,17 +203,31 @@ const PARTS = {
     return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };
   },
   async me() {
-    const [goals, myConsent, settings] = await Promise.all([
+    const [goals, myConsent, settings, sharing, hiddenGoals] = await Promise.all([
       rows<LiveGoal>(supabase.from("goal").select("id, friend_id, description, target, progress, status").order("id")),
       rows<Consent>(supabase.from("consent").select("source, share_level")),
       rows<FriendSettings>(supabase.from("friend_settings").select("roast_ok, check_on_me, trusted_friend_ids, nudge_preview")),
+      rows<SharingRule>(supabase.from("sharing").select("friend_id, frequency, shares")),
+      rows<HiddenGoal>(supabase.from("hidden_goal").select("goal_id, friend_id")),
     ]);
-    return { goals, myConsent, mySettings: settings[0] };
+    return { goals, myConsent, mySettings: settings[0], sharing, hiddenGoals };
+  },
+  async reminders() {
+    const [reminders, settings, holidays] = await Promise.all([
+      rows<Reminder>(supabase.rpc("my_reminders")),
+      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
+      rows<Holiday>(supabase.from("holiday").select("key, name, emoji").order("sort")),
+    ]);
+    // Choices still being saved are newer than what was just read.
+    return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
   },
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
 type Part = keyof typeof PARTS;
+// Needed before the app can open. Reminders load after, so a problem with them
+// never keeps anyone out.
 const ALL: Part[] = ["social", "reactions", "plans", "me"];
+const loadReminders = () => void reload("reminders").catch(warn("reminders"));
 
 // One read of a part at a time; a change during a read means one more after it.
 const reading = new Map<Part, Promise<void>>();
@@ -221,6 +258,8 @@ function reload(part: Part): Promise<void> {
 }
 
 function apply(patch: Partial<LiveState>) {
+  // What was just chosen on screen is newer than what was read meanwhile.
+  if (sharingWrites) patch = { ...patch, sharing: state.sharing, hiddenGoals: state.hiddenGoals };
   const next = { ...state, ...patch };
   if (patch.allFeed) celebrateNewWins(next.allFeed, next.me, next.friends);
   if (patch.friends) mirror(next.me, next.friends, next.friendships);
@@ -256,6 +295,8 @@ async function join(user: User) {
     if (!current()) return;
     feedSeen = maxId(state.allFeed);
     set({ status: "ready", error: undefined });
+    moveOldSharing(user.id).catch(warn("sharing"));
+    loadReminders();
     await listen(id, current);
   } catch (e) {
     if (!current()) return;
@@ -292,6 +333,7 @@ async function listen(friendId: number, current: () => boolean) {
       const what = payload?.what as string;
       if (what === "agents") agentListeners.forEach((l) => l());
       else if (what in PARTS) reload(what as Part).catch(warn(what));
+      if (what === "social") loadReminders(); // a new friend may have a birthday coming up
     })
     .subscribe((status) => {
       if (status !== "SUBSCRIBED") return;
@@ -305,6 +347,7 @@ async function listen(friendId: number, current: () => boolean) {
 function refresh() {
   if (state.status !== "ready") return;
   for (const part of ALL) reload(part).catch(warn(part));
+  loadReminders();
   agentListeners.forEach((l) => l());
 }
 onForeground(refresh);
@@ -412,10 +455,10 @@ async function act<T = void>(action: string, args: Record<string, unknown>, ...p
   return result;
 }
 
-/** Open a chat (or go back to the list with null). */
-export function openChat(groupId: number | null) {
+/** Open a chat (or go back to the list with null), optionally with a message ready to edit and send. */
+export function openChat(groupId: number | null, draft?: string) {
   openGroupId = groupId;
-  apply({});
+  apply({ draft });
   if (groupId === null) return;
   // Its older messages may not be among the recent ones already here.
   openChatFeed()
@@ -506,6 +549,98 @@ export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolea
   );
 }
 
+let sharingWrites = 0;
+let sharingQueue: Promise<unknown> = Promise.resolve();
+
+/** Shows a choice at once, then saves it, in order. If saving fails, the old choice comes back. */
+async function saveSharing(patch: Partial<LiveState>, action: string, args: Record<string, unknown>) {
+  requireLive();
+  set(patch);
+  sharingWrites++;
+  const saved = sharingQueue.then(() => rpc(action, args));
+  sharingQueue = saved.catch(() => {});
+  try {
+    await saved;
+  } finally {
+    if (--sharingWrites === 0) await reload("me").catch(warn("sharing"));
+  }
+}
+
+/** Shares the same with each of these friends. */
+export async function setSharing(friendIds: number[], { frequency, shares }: SharingPrefs) {
+  if (friendIds.length === 0) return;
+  const sharing = [
+    ...state.sharing.filter((r) => !friendIds.includes(r.friendId)),
+    ...friendIds.map((friendId) => ({ friendId, frequency, shares })),
+  ];
+  await saveSharing({ sharing }, "set_sharing", { friend_ids: friendIds, frequency, shares });
+}
+
+/** Shows or hides one of my goals for one friend. */
+export async function setGoalShared(goalId: number, friendId: number, share: boolean) {
+  const others = state.hiddenGoals.filter((h) => h.goalId !== goalId || h.friendId !== friendId);
+  await saveSharing({ hiddenGoals: share ? others : [...others, { goalId, friendId }] }, "set_goal_sharing", {
+    goal_id: goalId,
+    friend_id: friendId,
+    share,
+  });
+}
+
+/** Older versions kept these choices on the device. Saves them once, unless newer ones exist. */
+async function moveOldSharing(userId: string) {
+  const db = getDB();
+  const friends = new Set(liveFriends(state).map((f) => f.id));
+  for (const old of (db.sharing ?? []).filter((s) => s.ownerId === userId)) {
+    const friendId = liveFriendId(old.friendId);
+    if (friendId === undefined || !friends.has(friendId) || state.sharing.some((r) => r.friendId === friendId)) continue;
+    for (const [goalId, share] of Object.entries(old.goals)) {
+      const title = db.goals.find((g) => g.id === goalId)?.title.trim();
+      const goal = state.goals.find((g) => g.description === title);
+      if (goal && !share) await setGoalShared(goal.id, friendId, false);
+    }
+    await setSharing([friendId], fromOldSharing(old));
+  }
+  if (connectedUserId === userId) mutate((d) => ({ ...d, sharing: d.sharing?.filter((s) => s.ownerId !== userId) }));
+}
+
+/** My birthday (day and month), or null to remove it. */
+export const setBirthday = (date: { month: number; day: number } | null) =>
+  act("set_birthday", { month: date?.month ?? null, day: date?.day ?? null }, "reminders");
+
+let reminderSync: Promise<void> = Promise.resolve();
+let reminderSaves = 0;
+
+/** Which reminders I get. Shown at once and saved in order, so quick taps all count. */
+export async function setReminders(patch: Partial<Pick<ReminderSettings, "birthdays" | "holidays">>): Promise<void> {
+  requireLive();
+  const next = { ...NO_REMINDER_SETTINGS, ...state.reminderSettings, ...patch };
+  set({ reminderSettings: next });
+  reminderSaves++;
+  const save = reminderSync.then(() => rpc("set_reminders", { birthdays: next.birthdays, holidays: next.holidays }));
+  reminderSync = save.catch(() => {});
+  try {
+    await save;
+  } finally {
+    reminderSaves--;
+    loadReminders();
+  }
+}
+
+/** Pick a holiday to be reminded of, or drop it. */
+export function toggleHoliday(key: string): Promise<void> {
+  const picked = state.reminderSettings?.holidays ?? [];
+  return setReminders({ holidays: picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key] });
+}
+
+/** Put a reminder away. A birthday's heads-up and the day itself are separate. */
+export function hideReminder(key: string): Promise<void> {
+  set({ reminders: state.reminders.filter((r) => r.key !== key) });
+  return act("hide_reminder", { key }, "reminders");
+}
+
+/** The chat has put the draft in its message box. */
+export const takeDraft = () => set({ draft: undefined });
+
 /** Deletes my account and everything tied to it, on the server. */
 export const deleteMyAccount = () => act("delete_account", {});
 
@@ -565,11 +700,12 @@ let goalSync: Promise<void> = Promise.resolve();
 
 /**
  * Shared goals, with this period's progress, so agents can celebrate them.
- * `dropped` names goals to take off the server (deleted, renamed or no longer
- * shared here). Goals that simply aren't on this device are left alone: they
+ * `renamed` keeps a goal, and who it's hidden from, under its new name.
+ * `dropped` names goals to take off the server (deleted or no longer shared
+ * here). Goals that simply aren't on this device are left alone: they
  * may live on another one.
  */
-export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[], dropped: string[] = []) {
+export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[], dropped: string[] = [], renamed?: { from: string; to: string }) {
   if (state.status !== "ready") return;
   // "Stay under" goals (screen time under 3h) aren't won by reaching the
   // number, so only "reach" goals are shared; the database marks them done.
@@ -578,6 +714,12 @@ export function syncGoals(userId: string, goals: Goal[], logs: GoalLog[], droppe
     .then(async () => {
       const mine = await rows<LiveGoal>(supabase.from("goal").select("id, description, progress"));
       let changed = false;
+      const old = renamed && mine.find((g) => g.description === renamed.from);
+      if (old && !mine.some((g) => g.description === renamed.to) && shared.some((g) => g.title.trim() === renamed.to)) {
+        await rpc("rename_goal", { goal_id: old.id, description: renamed.to });
+        old.description = renamed.to;
+        changed = true;
+      }
       for (const goal of shared) {
         const { total } = currentProgress(goal, logs);
         const remote = mine.find((g) => g.description === goal.title.trim());

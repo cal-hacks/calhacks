@@ -11,6 +11,7 @@ import { requestPhotos } from "../lib/integrations";
 import { currentUser, setCalendar, setPermissions, updateProfile } from "../lib/api";
 import { useDB } from "../lib/db";
 import { PermissionCards } from "./PermissionCards";
+import { ReminderSettings } from "./ReminderSettings";
 import { Button, Card, ErrorText, Input, Row, Txt } from "./ui";
 import { useColors } from "./theme";
 
@@ -20,10 +21,11 @@ import { useColors } from "./theme";
 // refuses data for a source that's off.
 
 type Level = "highlights" | "planning_only" | "off";
-type StepKey = "home" | "calendar" | "photos" | "canvas" | "more";
+type StepKey = "home" | "dates" | "calendar" | "photos" | "canvas" | "more";
 
 const STEPS: { key: StepKey; icon: string; title: string }[] = [
   { key: "home", icon: "🏠", title: "Your city" },
+  { key: "dates", icon: "🎂", title: "Birthday & holidays" },
   { key: "calendar", icon: "📅", title: "Calendar" },
   { key: "photos", icon: "📸", title: "Photos" },
   { key: "canvas", icon: "📚", title: "Canvas" },
@@ -109,6 +111,7 @@ export function SetupSteps({ onFinish }: { onFinish: () => void }) {
       </Row>
 
       {current.key === "home" && <HomeStep onDone={markDone} />}
+      {current.key === "dates" && <ReminderSettings onChange={markDone} />}
       {current.key === "calendar" && <CalendarStep onDone={markDone} />}
       {current.key === "photos" && <PhotosStep onDone={markDone} />}
       {current.key === "canvas" && <CanvasStep onDone={markDone} />}

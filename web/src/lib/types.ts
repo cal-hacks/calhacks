@@ -1,3 +1,5 @@
+import type { OldSharing } from "./sharing";
+
 export type Id = string;
 
 export type AuthProvider = "password" | "google";
@@ -43,36 +45,12 @@ export interface Permissions {
   contacts: PermissionState;
 }
 
-/** Things a user can choose to share with an individual friend. */
-export type ShareCategory =
-  | "photos"
-  | "places"
-  | "availability"
-  | "fitness"
-  | "sleep"
-  | "screenTime"
-  | "checkins"
-  | "goals";
-
-export type UpdateFrequency = "realtime" | "daily" | "weekly" | "monthly" | "paused";
-
 export interface Connection {
   id: Id;
   fromId: Id;
   toId: Id;
   status: "pending" | "accepted";
   createdAt: number;
-}
-
-/** What `ownerId` shares with `friendId`. One row per direction. */
-export interface SharingPrefs {
-  ownerId: Id;
-  friendId: Id;
-  frequency: UpdateFrequency;
-  categories: Record<ShareCategory, boolean>;
-  /** Per-goal overrides, keyed by goal id. Only goals with shareWithFriends appear. */
-  goals: Record<Id, boolean>;
-  roastOk: boolean;
 }
 
 export type GoalPeriod = "daily" | "weekly" | "monthly" | "yearly";
@@ -113,7 +91,8 @@ export interface DB {
   users: User[];
   permissions: Permissions[];
   connections: Connection[];
-  sharing: SharingPrefs[];
+  /** Only from older versions; moved to the server on the next connection (live.ts). */
+  sharing?: OldSharing[];
   goals: Goal[];
   logs: GoalLog[];
   session: { userId: Id | null };
