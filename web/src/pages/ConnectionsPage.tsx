@@ -15,10 +15,12 @@ import {
   type ContactEntry,
 } from "../lib/api";
 import { contactPickerSupported, parseContactsText, pickContacts } from "../lib/integrations";
+import { inviteLink } from "../lib/invite";
 import { APP_NAME } from "../lib/meta";
 import { FREQUENCIES, PRESETS, SHARE_CATEGORIES, isGoalHidden, presetOf, sharingSummary, sharingWith, whatTheySee } from "../lib/sharing";
 import type { DB, User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
+import { InviteButton } from "../components/Invites";
 import { Toggle } from "../components/Toggle";
 
 /** Run a server call from a button; say what went wrong if it fails. */
@@ -104,7 +106,7 @@ export function ConnectionsPage() {
         </div>
         {friends.length === 0 ? (
           <div className="card empty">
-            <p>No connections yet. Search for a username above or link your contacts to find friends already on {APP_NAME}.</p>
+            <p>No connections yet. Send an invite link, search for a username above or link your contacts to find friends already on {APP_NAME}.</p>
           </div>
         ) : (
           friends.map((f) => <FriendCard key={f.id} live={live} friend={f} />)
@@ -171,7 +173,8 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
   };
 
   const invite = async (c: ContactEntry) => {
-    const text = `Join me on ${APP_NAME} so we actually keep up: ${window.location.origin}/?invite=${me.username}`;
+    const link = await inviteLink();
+    const text = `${link.text} ${link.url}`;
     if (navigator.share) {
       await navigator.share({ text }).catch(() => {});
     } else if (c.phone) {
@@ -184,6 +187,7 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
   return (
     <section className="card stack">
       <h2 className="card-title">Find friends</h2>
+      <InviteButton />
       <input
         className="input"
         type="search"
@@ -260,7 +264,7 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
                       <strong>{contact.name ?? contact.email ?? contact.phone}</strong>
                       <small className="muted">{contact.email ?? contact.phone}</small>
                     </span>
-                    <button className="btn btn-ghost btn-sm" onClick={() => invite(contact)}>Invite</button>
+                    <button className="btn btn-ghost btn-sm" onClick={() => act(() => invite(contact))}>Invite</button>
                   </li>
                 ))}
               </ul>

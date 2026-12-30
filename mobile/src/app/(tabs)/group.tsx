@@ -33,6 +33,7 @@ const KIND_LABEL: Record<string, { label: string; icon: string }> = {
   roast: { label: "Roast (opted in)", icon: "🔥" },
   plan_proposal: { label: "Plan", icon: "📅" },
   plan_locked: { label: "Plan locked in", icon: "🎉" },
+  note: { label: "Note", icon: "💬" },
 };
 
 function timeLabel(item: { createdAt: Date }) {

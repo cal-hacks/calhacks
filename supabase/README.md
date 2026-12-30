@@ -38,6 +38,9 @@ it stops. The apps use it by default in development.
   agent service calls `claim_pushes()` every few seconds, sends what's due, and
   settles it with `finish_pushes()`. Quiet hours, mutes, bundling and wording
   are all decided in `claim_pushes()`.
+- **Invite links:** `create_invite()` makes the token in `/join/<token>`. Opening one
+  needs an account, so signed-out callers still get nothing. Links last 14 days
+  from when they were last shared.
 - **Reminders:** `my_reminders()` works out which friends' birthdays and chosen
   holidays fall in the next week each time an app asks. Holidays that move, such
   as Easter and Diwali, have dates up to 2029 in `holiday_date`; add more after.

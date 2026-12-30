@@ -6,6 +6,7 @@ import { connectAs, syncGoals, useLive } from "../lib/live";
 import { APP_NAME } from "../lib/meta";
 import { startPush } from "../lib/push";
 import { Avatar } from "./Avatar";
+import { InvitePrompt } from "./Invites";
 import { PushPrompt, useNotificationTaps } from "./Notifications";
 import { BeeLogo } from "./ui";
 import { ChartIcon, ChatIcon, PeopleIcon, PersonIcon, ShareIcon, TargetIcon } from "./icons";
@@ -62,6 +63,7 @@ export function Layout() {
         )}
       </nav>
       <main className="content">
+        <InvitePrompt />
         <PushPrompt />
         <Outlet />
       </main>

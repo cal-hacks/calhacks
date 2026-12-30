@@ -91,25 +91,16 @@ async def propose(
     Each option is one shared free window plus something to do: in person
     for friends who live close, otherwise a specific virtual hangout. Claude
     (with web search) picks timely ideas; without it, simple ones still post.
-    Asking again while a plan is still open replaces it.
+    Asking again while a plan is still open replaces it, if there's a new one to post.
     """
-    # A new request replaces a plan still waiting for votes, so a chat is
-    # never stuck behind a plan nobody voted on.
-    open_plans = await db.select("plan", "id", group_id=group_id, status="open")
-    for p in open_plans:
-        try:
-            await db.call("cancel_plan", plan_id=p["id"])
-        except Rejected as e:
-            log.info("Couldn't cancel plan %s: %s", p["id"], e)
-    if open_plans:
-        await EVENTS.emit("think", "Replacing the plan nobody locked in with a fresh one", group=group_id)
-
     friends = [u.friend for u in updates]
     guessing = not any(u.free_blocks for u in updates)
     windows = usual_free_times(updates, datetime.now(UTC)) if guessing else common_free_windows(updates, limit=7)
     if not windows:
         await EVENTS.emit("think", "No time this week when everyone’s free", group=group_id)
         sorry = "I couldn't find a time this week when everyone's free. Ask me again in a few days!"
+        if await db.select("plan", "id", group_id=group_id, status="open"):
+            sorry += " The plan you already have is still open for votes."
         # Someone asked in the chat, so answer there rather than go quiet.
         await db.call("post_feed_item", group_id=group_id, friend_id=0, kind="note", text=sorry)
         return sorry
@@ -166,6 +157,9 @@ async def propose(
             "link": idea.link,
             "mapLink": idea.map_link,
         })
+    # A new plan replaces one still waiting for votes, so a chat is never stuck
+    # behind a plan nobody voted on. The old one goes only once the new one is up.
+    open_plans = await db.select("plan", "id", group_id=group_id, status="open")
     try:
         await db.call(
             "propose_plan",
@@ -175,6 +169,13 @@ async def propose(
         )
     except Rejected as e:
         return f"I couldn't post the plan: {e}"
+    for p in open_plans:
+        try:
+            await db.call("cancel_plan", plan_id=p["id"])
+        except Rejected as e:
+            log.info("Couldn't cancel plan %s: %s", p["id"], e)
+    if open_plans:
+        await EVENTS.emit("think", "Replaced the plan nobody locked in with a fresh one", group=group_id)
     await EVENTS.emit(
         "post",
         f"Posted a plan to {await chat_name(db, group_id)}",

@@ -505,6 +505,97 @@ describe('chats', () => {
   });
 });
 
+describe('invite links', () => {
+  const invite = (p: Person, group_id: number | null = null) => call(p.who, 'create_invite', { group_id });
+  const accept = (p: Person, token: string) => call(p.who, 'accept_invite', { token });
+  const see = (p: Person, token: string) => call(p.who, 'see_invite', { token });
+
+  test('one link makes you friends and puts you in the group', async () => {
+    const nina = await signUp('nina');
+    const token = await invite(maya, group);
+    expect(await see(nina, token)).toMatchObject({ name: 'Maya Chen', mine: false, joined: false, people: 5 });
+    expect(await seen(nina, 'membership')).toEqual([]); // looking isn't joining
+    expect(await accept(nina, token)).toBe(group);
+    expect(await seen(nina, 'friendship')).toMatchObject([{ from_id: maya.id, to_id: nina.id, status: 'accepted' }]);
+    expect(await dm(maya.id, nina.id)).toBeTruthy();
+    expect(await see(nina, token)).toMatchObject({ joined: true });
+    expect(await accept(nina, token)).toBe(group); // tapping it twice is fine
+    expect((await all('select uses from app.invite where token = $1', [token]))[0].uses).toBe(1);
+  });
+
+  test('without a group it opens the 1:1, and settles a request that was waiting', async () => {
+    const nina = await signUp('nina');
+    await call(nina.who, 'send_friend_request', { to_id: maya.id });
+    const token = await invite(maya);
+    expect(await see(nina, token)).toMatchObject({ group_name: null, people: null });
+    expect(await accept(nina, token)).toBe(await dm(maya.id, nina.id));
+    expect(await seen(nina, 'friendship')).toMatchObject([{ status: 'accepted' }]);
+    await expect(accept(maya, token)).rejects.toThrow(/your own/);
+  });
+
+  test('sharing again gives the same link; an expired one never comes back', async () => {
+    const nina = await signUp('nina');
+    const token = await invite(maya);
+    expect(await invite(maya)).toBe(token);
+    expect(await invite(maya, group)).not.toBe(token);
+    await all("update app.invite set expires_at = now() - interval '1 minute' where token = $1", [token]);
+    expect(await see(nina, token)).toBeNull();
+    await expect(accept(nina, token)).rejects.toThrow(/no longer works/);
+    expect(await invite(maya)).not.toBe(token);
+  });
+
+  test('links stop when turned off, when the inviter leaves the group, or after 20 people', async () => {
+    const nina = await signUp('nina');
+    const off = await invite(maya);
+    await call(maya.who, 'stop_invites');
+    await expect(accept(nina, off)).rejects.toThrow(/no longer works/);
+    const left = await invite(sam, group);
+    await call(sam.who, 'leave_group', { group_id: group });
+    await expect(accept(nina, left)).rejects.toThrow(/no longer works/);
+    const busy = await invite(jordan);
+    await all('update app.invite set uses = 19 where token = $1', [busy]);
+    await accept(nina, busy);
+    await expect(accept(await signUp('omar'), busy)).rejects.toThrow(/no longer works/);
+  });
+
+  test('someone unfriended or declined can’t come back through an old link', async () => {
+    const nina = await signUp('nina');
+    const token = await invite(maya);
+    await accept(nina, token);
+    await call(maya.who, 'remove_friend', { friend_id: nina.id });
+    await expect(accept(nina, token)).rejects.toThrow(/no longer works/);
+    const again = await invite(maya);
+    await call(nina.who, 'send_friend_request', { to_id: maya.id });
+    await call(maya.who, 'remove_friend', { friend_id: nina.id });
+    await expect(accept(nina, again)).rejects.toThrow(/no longer works/);
+    // Taking back your own request leaves everyone's links alone.
+    const kept = await invite(nina);
+    await call(nina.who, 'send_friend_request', { to_id: maya.id });
+    await call(nina.who, 'remove_friend', { friend_id: maya.id });
+    expect(await see(maya, kept)).not.toBeNull();
+  });
+
+  test('only for groups you’re in, never 1:1s, full groups or people without an account', async () => {
+    const nina = await signUp('nina');
+    await expect(invite(nina, group)).rejects.toThrow(/not in this group/);
+    await expect(invite(maya, await dm(maya.id, sam.id))).rejects.toThrow(/1:1/);
+    const token = await invite(maya, group);
+    await expect(as(signedOut, `select public.see_invite('${token}')`)).rejects.toThrow(/permission denied/);
+    await expect(accept({ who: await newLogin(), id: 0 }, token)).rejects.toThrow(/finish signing up/);
+    for (let n = 0; n < 15; n++) {
+      const p = await signUp(`extra${n}`);
+      await all('insert into membership (group_id, friend_id) values ($1, $2)', [group, p.id]);
+    }
+    await expect(accept(nina, token)).rejects.toThrow(/up to 20/);
+    expect(await seen(nina, 'friendship')).toEqual([]);
+  });
+});
+
+test('the coordinator can leave a note for the whole chat', async () => {
+  await call(agent, 'post_feed_item', { group_id: group, friend_id: 0, kind: 'note', text: 'No time suits everyone' });
+  expect((await seen(maya, 'feed_item')).at(-1)).toMatchObject({ kind: 'note', friend_id: 0, created_by: 'agent' });
+});
+
 describe('plans', () => {
   const propose = async (options: unknown[] = [{ label: 'Tacos', detail: 'El Farolito', startsAt: '2027-01-02T02:00:00Z' }, { label: 'Ramen' }]) => {
     const id = await call(agent, 'propose_plan', { group_id: group, title: 'Dinner', options });
