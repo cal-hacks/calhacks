@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from .auth import current_friend
 from .llm import VISION_MODEL, Llm
+from .costs import spending_on
 from .db import Db, Rejected
 
 log = logging.getLogger(__name__)
@@ -173,9 +174,10 @@ async def ingest_screen_time(body: ImageIn, friend_id: Friend, request: Request)
     model = llm(request)
     if not model.available:
         raise HTTPException(503, "screenshot reading needs ANTHROPIC_API_KEY on the agent service")
-    parsed = await model.write_json(
-        SCREEN_TIME_SYSTEM, "Read this screenshot.", SCREEN_TIME_SCHEMA, model=VISION_MODEL, image=image
-    )
+    with spending_on("screen_time"):
+        parsed = await model.write_json(
+            SCREEN_TIME_SYSTEM, "Read this screenshot.", SCREEN_TIME_SCHEMA, model=VISION_MODEL, image=image
+        )
     if parsed is None:
         raise HTTPException(502, "couldn't read the screenshot, try again")
     if not parsed["is_screen_time"]:
@@ -244,9 +246,10 @@ async def ingest_photo(body: PhotoIn, friend_id: Friend, request: Request):
         raise HTTPException(422, "no location in that photo; type the place instead")
     rows = await database(request).select("friend", "name", id=friend_id)
     first = rows[0]["name"].split()[0] if rows else "Someone"
-    rated = await llm(request).write_json(
-        PHOTO_SYSTEM, f"{first} took a photo at: {place}", PHOTO_SCHEMA, model=VISION_MODEL
-    )
+    with spending_on("photo"):
+        rated = await llm(request).write_json(
+            PHOTO_SYSTEM, f"{first} took a photo at: {place}", PHOTO_SCHEMA, model=VISION_MODEL
+        )
     score = min(max(float(rated["obscurity_score"]), 0.0), 1.0) if rated else 0.5
     caption = (rated["caption"].strip() if rated else "") or f"{first} at {place}"
     try:

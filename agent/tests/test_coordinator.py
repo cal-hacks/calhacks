@@ -111,7 +111,9 @@ async def test_without_any_calendar_a_plan_uses_evenings_and_weekends():
 
 
 async def test_a_new_request_replaces_an_open_plan():
-    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}, {"id": 4, "group_id": 7, "status": "confirmed"}])
+    made = "2026-10-20T00:00:00+00:00"
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": made},
+                      {"id": 4, "group_id": 7, "status": "confirmed", "created_at": made}])
     block = [(at(0, 23), at(1, 2))]
     await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])
     assert [name for name, _ in db.calls] == ["propose_plan", "cancel_plan"]
@@ -119,7 +121,7 @@ async def test_a_new_request_replaces_an_open_plan():
 
 
 async def test_an_open_plan_survives_when_no_time_suits_everyone():
-    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}])
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": "2026-10-20T00:00:00+00:00"}])
     maya, sam = [(at(0, 22), at(1, 2))], [(at(2, 22), at(3, 2))]
     text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=maya), FriendUpdate(SAM, free_blocks=sam)])
     assert [name for name, _ in db.calls] == ["post_feed_item"]
@@ -127,7 +129,7 @@ async def test_an_open_plan_survives_when_no_time_suits_everyone():
 
 
 async def test_an_open_plan_survives_when_the_new_one_is_refused():
-    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open"}])
+    db = FakeDb(plan=[{"id": 5, "group_id": 7, "status": "open", "created_at": "2026-10-20T00:00:00+00:00"}])
     db.reject = "no such group"
     block = [(at(0, 23), at(1, 2))]
     text = await propose(db.client(), 7, [FriendUpdate(MAYA, free_blocks=block), FriendUpdate(SAM, free_blocks=block)])

@@ -56,6 +56,16 @@ rows = await db.select("feed_item", "id, text", after=120, group_id=1)
 - `Rejected` means a rule said no (consent off, daily limit, roast not allowed). Skip it; don't retry.
 - Columns ending in `_at` come back as `datetime`.
 
+## What Claude costs
+
+Every Claude call is recorded with its tokens, web searches and dollars
+(`agent_service/costs.py`). Wrap a new call in `spending_on("...")` to label it,
+and add a price to `PRICES` when you use a new model. How to read the totals is
+in `supabase/README.md`.
+
+A chat gets 5 plans in any 24 hours; after that the coordinator says when to ask
+again. Set `PLANS_PER_DAY` to change it (0 for no limit).
+
 ## Which friend is calling: ingest tokens
 
 The iOS Shortcut and browser uploads send `Authorization: Bearer <ingest token>`. The service hashes it and looks it up in the private `ingest_token` table.

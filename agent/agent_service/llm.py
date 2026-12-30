@@ -9,6 +9,8 @@ from typing import Any
 
 import anthropic
 
+from .costs import COSTS
+
 MODEL = "claude-opus-5-5"
 # Screenshot reading, photo captions and the demo cast's chatter: fast and cheap.
 VISION_MODEL = "claude-haiku-5-5"
@@ -18,8 +20,9 @@ log = logging.getLogger(__name__)
 WEB_SEARCH = {"type": "web_search_20260209", "name": "web_search", "allowed_callers": ["direct"]}
 # A long search turn can stop with pause_turn; resend to let the server resume.
 MAX_CONTINUATIONS = 3
-# A plan someone's waiting on in the chat: past this, use the plain ideas.
-SEARCH_TIMEOUT_S = 45.0
+# A plan someone's waiting on in the chat: past this, use the plain ideas. Good
+# ones took 20 to 31 seconds, so this only stops a search that's stuck.
+SEARCH_TIMEOUT_S = 60.0
 FALLBACK = dict(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
 
 
@@ -89,13 +92,19 @@ class Llm:
         self.last_queries, self.last_links = [], []
         if self._client is None:
             return None
+        responses: list[Any] = []
         try:
-            return await asyncio.wait_for(self._search(system, prompt, max_searches, effort), timeout)
+            return await asyncio.wait_for(self._search(system, prompt, max_searches, effort, responses), timeout)
         except TimeoutError:
             log.warning("Claude web search took over %gs; skipping", timeout)
+            await COSTS.record_unknown(MODEL)
             return None
+        finally:
+            # Out here so saving it doesn't use up the time limit.
+            for response in responses:
+                await COSTS.record(response)
 
-    async def _search(self, system: str, prompt: str, max_searches: int, effort: str) -> dict | None:
+    async def _search(self, system: str, prompt: str, max_searches: int, effort: str, responses: list[Any]) -> dict | None:
         assert self._client is not None
         tools = [{**WEB_SEARCH, "max_uses": max_searches}]
         messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
@@ -112,6 +121,7 @@ class Llm:
                     messages=messages,
                     **FALLBACK,
                 )
+                responses.append(response)
                 for b in response.content:
                     query = str(b.input.get("query", "")).strip() if b.type == "server_tool_use" and isinstance(getattr(b, "input", None), dict) else ""
                     if query and query not in self.last_queries:
@@ -177,6 +187,7 @@ class Llm:
         except anthropic.APIConnectionError:
             log.warning("Can't reach Claude; using plain text")
             return None
+        await COSTS.record(response)
         if response.stop_reason == "refusal":
             return None
         text = "".join(b.text for b in response.content if b.type == "text").strip()
