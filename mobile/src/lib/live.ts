@@ -9,12 +9,16 @@ import {
   type FriendGroup,
   type FriendSettings,
   type Friendship,
+  type GuestVote,
   type HiddenGoal,
   type Holiday,
   type LiveGoal,
   type Membership,
+  type Nudge,
+  type PastPlan,
   type Person,
   type Plan,
+  type PlanMaybe,
   type PlanOption,
   type PlanVote,
   type Reaction,
@@ -63,6 +67,8 @@ export interface LiveState {
   plans: Plan[];
   options: PlanOption[];
   votes: PlanVote[];
+  guestVotes: GuestVote[];
+  maybes: PlanMaybe[];
   /** My own shared goals. */
   goals: LiveGoal[];
   myConsent: Consent[];
@@ -70,8 +76,12 @@ export interface LiveState {
   /** What I share with each friend I've chosen for. */
   sharing: SharingRule[];
   hiddenGoals: HiddenGoal[];
+  /** Plans to ask me about: "Did you go?" */
+  pastPlans: PastPlan[];
   /** Birthdays and holidays in the next week. */
   reminders: Reminder[];
+  /** Reasons to get in touch. */
+  nudges: Nudge[];
   /** Undefined until loaded. */
   reminderSettings?: ReminderSettings;
   /** The holidays there are to pick from. */
@@ -92,11 +102,15 @@ const EMPTY: LiveState = {
   plans: [],
   options: [],
   votes: [],
+  guestVotes: [],
+  maybes: [],
   goals: [],
   myConsent: [],
   sharing: [],
   hiddenGoals: [],
+  pastPlans: [],
   reminders: [],
+  nudges: [],
   holidays: [],
 };
 
@@ -169,7 +183,7 @@ function merged(...lists: FeedItem[][]): FeedItem[] {
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
-const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [] };
+const NO_REMINDER_SETTINGS: ReminderSettings = { birthMonth: null, birthDay: null, birthdays: true, holidays: [], quiet: true, friendversaries: true };
 
 /** What can change, as the database names it (app.on_change), and how to read it again. */
 const PARTS = {
@@ -194,12 +208,14 @@ const PARTS = {
     return { reactions: await rows<Reaction>(newest("reaction", "id, feed_item_id, friend_id, emoji", 1000)) };
   },
   async plans() {
-    const [plans, options, votes] = await Promise.all([
+    const [plans, options, votes, guestVotes, maybes] = await Promise.all([
       rows<Plan>(newest("plan", "id, group_id, title, status, confirmed_option_id, created_at", 100)),
-      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail", 300)),
+      rows<PlanOption>(newest("plan_option", "id, plan_id, label, detail, starts_at, link, map_link, suggested_by", 300)),
       rows<PlanVote>(newest("plan_vote", "id, plan_id, friend_id, option_id", 1000)),
+      rows<GuestVote>(newest("guest_vote", "id, plan_id, option_id, name", 1000)),
+      rows<PlanMaybe>(supabase.from("plan_maybe").select("plan_id, option_id, friend_id").order("option_id", { ascending: false }).limit(1000)),
     ]);
-    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse() };
+    return { plans: plans.reverse(), options: options.reverse(), votes: votes.reverse(), guestVotes: guestVotes.reverse(), maybes };
   },
   async me() {
     const [goals, myConsent, settings, sharing, hiddenGoals] = await Promise.all([
@@ -216,13 +232,21 @@ const PARTS = {
     return {};
   },
   async reminders() {
+    void reload("pastPlans").catch(warn("past plans")); // due at the same times
+    void reload("nudges").catch(warn("nudges"));
     const [reminders, settings, holidays] = await Promise.all([
       rows<Reminder>(supabase.rpc("my_reminders")),
-      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays")),
+      rows<ReminderSettings>(supabase.from("reminder_settings").select("birth_month, birth_day, birthdays, holidays, quiet, friendversaries")),
       rows<Holiday>(supabase.from("holiday").select("key, name, emoji").order("sort")),
     ]);
     // Choices still being saved are newer than what was just read.
     return { reminders, holidays, ...(reminderSaves === 0 && { reminderSettings: settings[0] ?? NO_REMINDER_SETTINGS }) };
+  },
+  async nudges() {
+    return { nudges: await rows<Nudge>(supabase.rpc("my_nudges")) };
+  },
+  async pastPlans() {
+    return { pastPlans: await rows<PastPlan>(supabase.rpc("plans_to_check")) };
   },
 } satisfies Record<string, () => Promise<Partial<LiveState>>>;
 
@@ -509,7 +533,7 @@ export function liveFriends(s: LiveState): Person[] {
 
 export async function sendMessage(text: string, replyToId = 0) {
   if (!state.group) throw new Error("Open a chat first.");
-  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed");
+  await act("send_message", { group_id: state.group.id, text, reply_to_id: replyToId }, "feed", "nudges"); // getting in touch settles a nudge
 }
 
 export const sendFriendRequest = (toId: number) => act("send_friend_request", { to_id: toId }, "social");
@@ -518,6 +542,28 @@ export const acceptFriendRequest = (fromId: number) => act("accept_friend_reques
 
 /** Decline, cancel or unfriend. */
 export const removeFriend = (friendId: number) => act("remove_friend", { friend_id: friendId }, "social");
+
+export interface BlockedPerson {
+  id: number;
+  username: string;
+  name: string;
+  avatar: string;
+}
+
+export const myBlocks = () => act<BlockedPerson[]>("my_blocks", {});
+
+/** Ends the friendship and 1:1 chat, and hides what they write in groups. */
+export async function blockPerson(friendId: number) {
+  const chat = directChatWith(friendId);
+  await act("block_person", { friend_id: friendId }, "social", "reactions", "me");
+  if (chat && chat.id === openGroupId) openChat(null);
+}
+
+export const unblockPerson = (friendId: number) => act("unblock_person", { friend_id: friendId }, "social", "reactions");
+
+/** Tells whoever runs Waggle about someone, or one of their messages. */
+export const reportPerson = (friendId: number, reason: string, note: string, feedItemId = 0) =>
+  act("report_person", { friend_id: friendId, reason, note, feed_item_id: feedItemId });
 
 /** Make a group chat of friends and open it. */
 export async function createGroup(name: string, friendIds: number[]) {
@@ -564,8 +610,30 @@ export const toggleReaction = (feedItemId: number, emoji: string) =>
 
 export const votePlan = (planId: number, optionId: number) => act("vote_plan", { plan_id: planId, option_id: optionId }, "plans");
 
+/** Says maybe to an option, or takes it back. */
+export const maybeOption = (optionId: number, maybe: boolean) => act("maybe_option", { option_id: optionId, maybe }, "plans");
+
+/** Adds an option's idea at another time, with my vote and a message in the chat. */
+export const suggestTime = (optionId: number, at: Date) =>
+  act<number>("suggest_time", { option_id: optionId, starts_at: at.toISOString() }, "plans", "feed");
+
+/** The token of a plan's link, which anyone can open and vote with (/plan/<token>). */
+export const sharePlan = (planId: number) => act<string>("share_plan", { plan_id: planId });
+
 /** Call off an open plan (anyone in the chat can), so a new one can be made. */
 export const cancelPlan = (planId: number) => act("cancel_plan", { plan_id: planId }, "plans");
+
+/** Whether I went to a plan (null: rather not say). My friends don't see it. */
+export async function answerPlan(planId: number, went: boolean | null) {
+  const before = state.pastPlans;
+  set({ pastPlans: before.filter((p) => p.planId !== planId) });
+  try {
+    await act("answer_plan", { plan_id: planId, went }, "pastPlans");
+  } catch (e) {
+    set({ pastPlans: before });
+    throw e;
+  }
+}
 
 /** What a source may be used for: shared as highlights, planning only, or off. */
 export const setConsent = (source: string, shareLevel: Consent["shareLevel"]) =>
@@ -578,7 +646,7 @@ export async function shareForPlanning(source: string) {
 }
 
 /** Roast me, Check on me and who gets nudged. Other settings keep their current values. */
-export async function setSettings(patch: { roastOk?: boolean; checkOnMe?: boolean; trustedFriendIds?: number[] }) {
+export async function setSettings(patch: Partial<FriendSettings>) {
   const s = { roastOk: false, checkOnMe: false, trustedFriendIds: [], nudgePreview: true, ...state.mySettings, ...patch };
   await act(
     "set_friend_settings",
@@ -663,6 +731,20 @@ export async function setReminders(patch: Partial<Pick<ReminderSettings, "birthd
     loadReminders();
   }
 }
+
+/** Which nudges to get in touch I get. */
+export async function setNudges(patch: Partial<Pick<ReminderSettings, "quiet" | "friendversaries">>): Promise<void> {
+  const s = { ...NO_REMINDER_SETTINGS, ...state.reminderSettings, ...patch };
+  await act("set_nudges", { quiet: s.quiet, friendversaries: s.friendversaries }, "reminders");
+}
+
+export function hideNudge(key: string): Promise<void> {
+  set({ nudges: state.nudges.filter((n) => n.key !== key) });
+  return act("hide_nudge", { key }, "reminders");
+}
+
+/** Whether the friends I picked may be told I might like to hear from them. */
+export const answerCheck = (yes: boolean) => act("answer_check", { yes }, "reminders");
 
 /** Pick a holiday to be reminded of, or drop it. */
 export function toggleHoliday(key: string): Promise<void> {

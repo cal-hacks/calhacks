@@ -10,6 +10,7 @@ import {
   firstName,
   leaveGroup,
   liveFriends,
+  maybeOption,
   openChat,
   sendMessage,
   takeDraft,
@@ -19,13 +20,20 @@ import {
   type LiveState,
 } from "../lib/live";
 import type { FeedItem, FriendGroup, Person, Plan } from "../lib/rows";
+import { planEvent } from "../lib/calendar";
 import { sawChat } from "../lib/push";
 import { Avatar } from "../components/Avatar";
+import { GroupPreferences } from "../components/GroupPreferences";
 import { InviteButton } from "../components/Invites";
 import { MuteButton } from "../components/Notifications";
+import { PlanLinks } from "../components/PlanLinks";
 import { BeeLogo } from "../components/ui";
 import { Reminders } from "../components/Reminders";
+import { SafetyButton } from "../components/Safety";
 import { PlusIcon } from "../components/icons";
+import { AddToCalendar } from "../components/AddToCalendar";
+import { SharePlan } from "../components/SharePlan";
+import { SuggestTime } from "../components/SuggestTime";
 
 const REACTIONS = ["❤️", "🎉", "😂", "👏"];
 
@@ -209,6 +217,7 @@ function AddMembers({ live, group }: { live: LiveState; group: FriendGroup }) {
 
 function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
   const [adding, setAdding] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [text, setText] = useState("");
   const [asCheckin, setAsCheckin] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -271,8 +280,11 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
               </span>
             ))}
           </div>
-          <div className="row-actions">
+          <div className="row-actions wrap">
             <MuteButton groupId={group.id} onError={setError} />
+            <button type="button" className="btn btn-ghost btn-sm" aria-expanded={choosing} onClick={() => setChoosing((v) => !v)}>
+              {choosing ? "Close preferences" : "Plan preferences"}
+            </button>
             {!group.isDirect && (<>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding((v) => !v)}>{adding ? "Done" : "Add friends"}</button>
               <button
@@ -289,6 +301,7 @@ function ChatView({ live, group }: { live: LiveState; group: FriendGroup }) {
         </div>
       </header>
       {adding && <AddMembers live={live} group={group} />}
+      {choosing && <GroupPreferences key={group.id} groupId={group.id} />}
 
       <section className="chat" aria-live="polite">
         {live.feed.length === 0 && <p className="empty">No messages yet. Say hi!</p>}
@@ -359,6 +372,7 @@ function ChatItem({ item, live, friendById }: { item: FeedItem; live: LiveState;
         <div>{item.text}</div>
         <div className="small muted">{timeLabel(item)}</div>
         <Reactions item={item} reactions={reactions} meId={live.me?.id} />
+        {!mine && author && <SafetyButton person={author} about={item} label="⋯" />}
       </div>
     </article>
   );
@@ -390,11 +404,17 @@ function Reactions({ item, reactions, meId }: { item: FeedItem; reactions: LiveS
 function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
   const options = live.options.filter((o) => o.planId === plan.id).sort((a, b) => (a.id < b.id ? -1 : 1));
   const votes = live.votes.filter((v) => v.planId === plan.id);
+  const guests = live.guestVotes.filter((v) => v.planId === plan.id);
   const myVote = votes.find((v) => v.friendId === live.me?.id)?.optionId;
-  const voters = (optionId: number) =>
-    votes
-      .filter((v) => v.optionId === optionId)
-      .map((v) => live.friends.find((f) => f.id === v.friendId)?.name ?? "?");
+  const event = planEvent(plan, options, window.location.origin);
+  const nameOf = (id: number) => live.friends.find((f) => f.id === id)?.name ?? "?";
+  const voters = (optionId: number) => votes.filter((v) => v.optionId === optionId).map((v) => nameOf(v.friendId));
+  const who = (id: number) => (id === live.me?.id ? "you" : firstName(nameOf(id)));
+  const [error, setError] = useState<string | null>(null);
+  const run = (job: Promise<unknown>) => {
+    setError(null);
+    job.catch((e) => setError(errorText(e)));
+  };
 
   return (
     <div className="plan-card">
@@ -402,28 +422,53 @@ function PlanCard({ plan, live }: { plan: Plan; live: LiveState }) {
       {plan.status === "cancelled" && <span className="pill pill-off self-start">Cancelled</span>}
       {options.map((o) => {
         const picked = plan.confirmedOptionId === o.id;
+        const maybes = live.maybes.filter((m) => m.optionId === o.id).map((m) => m.friendId);
+        const iMight = live.me !== undefined && maybes.includes(live.me.id);
         return (
-          <button
-            key={String(o.id)}
-            type="button"
-            className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
-            disabled={plan.status !== "open"}
-            onClick={() => votePlan(plan.id, o.id).catch(() => {})}
-          >
-            <span className="plan-label">{o.label}</span>
-            {o.detail && <span className="small muted">{o.detail}</span>}
-            <span className="plan-voters">
-              {voters(o.id).map((name, i) => (
-                <Avatar key={i} name={name} size={26} />
-              ))}
-            </span>
-          </button>
+          <div key={String(o.id)} className="plan-choice">
+            <button
+              type="button"
+              className={`plan-option ${myVote === o.id ? "voted" : ""} ${picked ? "picked" : ""}`}
+              disabled={plan.status !== "open"}
+              onClick={() => run(votePlan(plan.id, o.id))}
+            >
+              <span className="plan-label">{o.label}</span>
+              {o.detail && <span className="small muted">{o.detail}</span>}
+              <span className="plan-voters">
+                {voters(o.id).map((name, i) => (
+                  <Avatar key={i} name={name} size={26} />
+                ))}
+                {guests.filter((g) => g.optionId === o.id).map((g) => (
+                  <span key={`g${g.id}`} title={`${g.name} (guest)`}><Avatar name={g.name} size={26} pending /></span>
+                ))}
+              </span>
+            </button>
+            {plan.status !== "cancelled" && <PlanLinks label={o.label} link={o.link} mapLink={o.mapLink} />}
+            {(plan.status === "open" || o.suggestedBy) && (
+              <div className="row-actions wrap plan-maybe">
+                {plan.status === "open" && (
+                  <button type="button" className={`chip ${iMight ? "chip-on" : ""}`} aria-pressed={iMight} aria-label={`Maybe: ${o.label}`} onClick={() => run(maybeOption(o.id, !iMight))}>Maybe</button>
+                )}
+                <span className="small muted">
+                  {[
+                    plan.status === "open" && maybes.length > 0 && `Maybe: ${maybes.map(who).join(", ")}`,
+                    o.suggestedBy && `Suggested by ${who(o.suggestedBy)}, not checked against calendars`,
+                  ].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+            )}
+          </div>
         );
       })}
+      {guests.length > 0 && <p className="small muted">Voted by link: {guests.map((g) => g.name).join(", ")}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {plan.status === "open" && <SuggestTime options={options} />}
+      {event && <AddToCalendar event={event} />}
+      {plan.status !== "cancelled" && <SharePlan plan={plan} />}
       {plan.status === "open" && (
         <div className="row-actions spread">
           <p className="small muted">Tap a time. It's confirmed when most of the group picks the same one.</p>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => cancelPlan(plan.id).catch(() => {})}>Cancel plan</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => run(cancelPlan(plan.id))}>Cancel plan</button>
         </div>
       )}
     </div>

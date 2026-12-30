@@ -6,10 +6,12 @@ import { TIMEZONES } from "../lib/meta";
 import type { User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
 import { NotificationSettings } from "../components/Notifications";
+import { NudgeSettings } from "../components/Nudges";
 import { Toggle } from "../components/Toggle";
 import { BudgetSettings } from "../components/BudgetSettings";
 import { PermissionCards } from "../components/PermissionCards";
 import { ReminderSettings } from "../components/ReminderSettings";
+import { BlockedPeople } from "../components/Safety";
 
 export function SettingsPage() {
   const me = currentUser(useDB())!;
@@ -37,11 +39,19 @@ export function SettingsPage() {
       </section>
       <section className="stack">
         <div className="section-head">
+          <h2>Staying in touch</h2>
+          <p className="muted small">Small nudges to say hi.</p>
+        </div>
+        <NudgeSettings />
+      </section>
+      <section className="stack">
+        <div className="section-head">
           <h2>Plan budget</h2>
           <p className="muted small">Waggle picks plans that fit everyone in the chat. Prices are estimates.</p>
         </div>
         <BudgetSettings key={me.id} />
       </section>
+      <BlockedPeople />
       <AccountSection me={me} />
     </div>
   );

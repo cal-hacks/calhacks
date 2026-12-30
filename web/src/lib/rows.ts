@@ -68,6 +68,28 @@ export interface PlanOption {
   planId: number;
   label: string;
   detail: string;
+  startsAt: Date | null;
+  /** A page to book or read more; "" if there isn't one. */
+  link: string;
+  /** Where it is, for places; "" otherwise. */
+  mapLink: string;
+  /** The friend who suggested this time; null if an agent did. */
+  suggestedBy: number | null;
+}
+
+/** Someone who could make an option work. It doesn't count as a vote. */
+export interface PlanMaybe {
+  planId: number;
+  optionId: number;
+  friendId: number;
+}
+
+/** A locked-in plan that has happened, which I haven't said anything about yet. */
+export interface PastPlan {
+  planId: number;
+  groupId: number;
+  label: string;
+  startsAt: Date;
 }
 
 export interface PlanVote {
@@ -75,6 +97,14 @@ export interface PlanVote {
   planId: number;
   friendId: number;
   optionId: number;
+}
+
+/** A vote from someone without an account, through the plan's link. */
+export interface GuestVote {
+  id: number;
+  planId: number;
+  optionId: number;
+  name: string;
 }
 
 export interface LiveGoal {
@@ -127,6 +157,21 @@ export interface Reminder {
   approximate: boolean;
 }
 
+/** A reason to get in touch (my_nudges in the database). */
+export interface Nudge {
+  key: string;
+  /** memory: a plan from a year or more ago. check_on: a friend who might like to hear from me. check_me: may we tell the friends I picked? */
+  kind: "quiet" | "friendversary" | "memory" | "check_on" | "check_me";
+  /** 0 if it isn't about one friend. */
+  friendId: number;
+  /** A memory's chat, or 0. */
+  groupId: number;
+  /** The friend, the friends to tell, or the plan. */
+  label: string;
+  /** When the friendship or plan was, YYYY-MM-DD. */
+  day: string | null;
+}
+
 export interface ReminderSettings {
   birthMonth: number | null;
   birthDay: number | null;
@@ -134,6 +179,10 @@ export interface ReminderSettings {
   birthdays: boolean;
   /** Keys of the holidays I picked. */
   holidays: string[];
+  /** Friends I haven't talked to in a while. */
+  quiet: boolean;
+  /** And plans from a year ago. */
+  friendversaries: boolean;
 }
 
 export interface Holiday {

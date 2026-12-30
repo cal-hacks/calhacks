@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 settings = load_settings()
 
 CALENDAR_POLL_SECONDS = 60
+NUDGE_POLL_SECONDS = 3600
 
 
 async def refresh_calendars(app: FastAPI) -> None:
@@ -45,6 +46,18 @@ async def refresh_calendars(app: FastAPI) -> None:
             await canvas.refresh_due(app.state.db, app.state.google, app.state.canvas)
         except Exception:
             log.exception("Calendar refresh failed")
+
+
+async def find_nudges(app: FastAPI) -> None:
+    """The database picks who to nudge about whom (supabase/migrations/*_nudges.sql)."""
+    wait = 60  # soon after starting, then every hour
+    while True:
+        await asyncio.sleep(wait)
+        wait = NUDGE_POLL_SECONDS
+        try:
+            await app.state.db.call("find_nudges")
+        except Exception:
+            log.exception("Couldn't look for nudges")
 
 
 @asynccontextmanager
@@ -76,7 +89,7 @@ async def lifespan(app: FastAPI):
     app.state.http = app.state.google
     contact = settings.public_url if settings.public_url.startswith("https://") else "https://waggle-ai.onrender.com"
     app.state.pusher = Pusher(app.state.db, app.state.http, contact)
-    background = [asyncio.create_task(refresh_calendars(app)), asyncio.create_task(app.state.pusher.run())]
+    background = [asyncio.create_task(job) for job in (refresh_calendars(app), find_nudges(app), app.state.pusher.run())]
     yield
     for task in background:
         task.cancel()
