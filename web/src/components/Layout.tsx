@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useDB } from "../lib/db";
 import { currentUser } from "../lib/api";
-import { connectAs, syncGoals, useLive } from "../lib/live";
+import { connectAs, useLive } from "../lib/live";
 import { APP_NAME } from "../lib/meta";
 import { startPush } from "../lib/push";
 import { Avatar } from "./Avatar";
@@ -27,15 +27,14 @@ export function Layout() {
   const live = useLive();
   useNotificationTaps();
 
-  // Connect as this account, then push goals friends should see.
+  // Connect as this account.
   useEffect(() => {
     if (me) connectAs(me);
   }, [me?.id]);
   useEffect(() => {
     if (!me || live.status !== "ready") return;
-    syncGoals(me.id, db.goals, db.logs);
     void startPush(me.id);
-    // Once per connection; later changes are pushed by api.ts.
+    // Once per connection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live.status, me?.id]);
 

@@ -24,7 +24,7 @@ The iOS Simulator reaches the web server at `http://localhost:8000` (the app's d
 `POST /agent/chat` takes the full message history and runs one Claude turn with
 the tools in `app/tools.py` (`list_goals`, `create_goal`, `log_progress`,
 `update_goal`, `get_progress_summary`). The tools **execute on the phone**,
-because goal history lives on-device for now. The app
+because goal history is private to its owner: the agent service can't read it. The app
 (`mobile/src/lib/agent.ts`) runs each `tool_use` block, sends every
 `tool_result` back in one message, and repeats until Claude replies with text.
 
