@@ -21,6 +21,7 @@ import { FREQUENCIES, PRESETS, SHARE_CATEGORIES, isGoalHidden, presetOf, sharing
 import type { DB, User } from "../lib/types";
 import { Avatar } from "../components/Avatar";
 import { InviteButton } from "../components/Invites";
+import { SafetyButton } from "../components/Safety";
 import { Toggle } from "../components/Toggle";
 
 /** Run a server call from a button; say what went wrong if it fails. */
@@ -74,6 +75,7 @@ export function ConnectionsPage() {
                     <button className="btn btn-ghost btn-sm" onClick={() => act(() => removeConnection(u.id))}>Decline</button>
                     <button className="btn btn-primary btn-sm" onClick={() => act(() => acceptFriendRequest(c.id))}>Accept</button>
                   </div>
+                  <SafetyButton person={{ id: liveFriendId(u.id)!, name: u.displayName }} />
                 </li>
               );
             })}
@@ -204,6 +206,7 @@ function FindFriends({ db, me }: { db: DB; me: User }) {
               <Avatar user={u} />
               <PersonText user={u} />
               <RelationButton db={db} me={me} user={u} />
+              <SafetyButton person={{ id: liveFriendId(u.id)!, name: u.displayName }} label="⋯" />
             </li>
           ))}
         </ul>
@@ -410,6 +413,7 @@ function FriendCard({ live, friend }: { live: LiveState; friend: User }) {
               Remove connection
             </button>
           </div>
+          <SafetyButton person={{ id: friendId, name: friend.displayName }} />
         </div>
       )}
     </article>

@@ -9,6 +9,7 @@ import { NotificationSettings } from "../components/Notifications";
 import { Toggle } from "../components/Toggle";
 import { PermissionCards } from "../components/PermissionCards";
 import { ReminderSettings } from "../components/ReminderSettings";
+import { BlockedPeople } from "../components/Safety";
 
 export function SettingsPage() {
   const me = currentUser(useDB())!;
@@ -34,6 +35,7 @@ export function SettingsPage() {
         </div>
         <ReminderSettings />
       </section>
+      <BlockedPeople />
       <AccountSection me={me} />
     </div>
   );
